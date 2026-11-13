@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	stdjpeg "image/jpeg"
+	"io"
 	"testing"
 
 	"traceless/internal/format"
@@ -18,6 +19,7 @@ var (
 		Tags: map[string][]byte{"dmdd": icctest.Text("Pixel 7 Pro")}})
 	vendorAdobe = icctest.Build(icctest.Profile{Version: 2, Colorants: icctest.AdobeRGB, Curve: icctest.Gamma22})
 	vendorSRGB  = icctest.Build(icctest.Profile{Version: 2, Colorants: icctest.SRGB, Curve: icctest.SRGBTable})
+	dciP3       = icctest.Build(icctest.Profile{Version: 4, Colorants: icctest.DCIP3, Curve: icctest.SRGBPara})
 )
 
 // iccSegments splits profile into count APP2 segments, in the order of the
@@ -46,8 +48,8 @@ func app2(b []byte) [][]byte {
 	return out
 }
 
-// Profiles of Display P3 and Adobe RGB are replaced by ours; others are
-// dropped.
+// Profiles of Display P3 and Adobe RGB are replaced by ours; sRGB needs no
+// profile because it is the default JPEG color space.
 func TestICCProfile(t *testing.T) {
 	base := baseJPEG(t)
 	gray := strip(t, encode(t, image.NewGray(image.Rect(0, 0, 8, 8)))) // canonical: only the profile is found
@@ -102,15 +104,46 @@ func TestICCProfile(t *testing.T) {
 	}
 }
 
-// A profile larger than icc.MaxSize is dropped without being held whole.
-func TestICCProfileTooLarge(t *testing.T) {
+// A complete profile whose colors are unknown, or one that is too large to
+// classify, must not be dropped and change the image's colors.
+func TestICCProfileUnsupported(t *testing.T) {
 	big := append(bytes.Clone(vendorP3), make([]byte, icc.MaxSize)...)
+	grayProfile := bytes.Clone(vendorP3)
+	copy(grayProfile[16:20], "GRAY")
+	cmykProfile := bytes.Clone(vendorP3)
+	copy(cmykProfile[16:20], "CMYK")
+	threeChannel := bytes.Clone(vendorP3)
+	copy(threeChannel[16:20], "3CLR")
+	fourChannel := bytes.Clone(vendorP3)
+	copy(fourChannel[16:20], "4CLR")
 	seqs := make([]int, len(big)/60000+1)
 	for i := range seqs {
 		seqs[i] = i + 1
 	}
-	out := strip(t, withSegments(baseJPEG(t), iccSegments(big, seqs...)...))
-	if got := app2(out); len(got) != 0 {
-		t.Errorf("%d APP2 segments", len(got))
+	gray := encode(t, image.NewGray(image.Rect(0, 0, 8, 8)))
+	cmyk := built{width: 8, height: 8, sampling: []byte{0x11, 0x11, 0x11, 0x11}, segs: [][]byte{app(14, adobeData(0, ""))}}.bytes()
+	for name, tt := range map[string]struct {
+		base []byte
+		segs [][]byte
+	}{
+		"other color space": {baseJPEG(t), iccSegments(dciP3, 1)},
+		"oversized profile": {baseJPEG(t), iccSegments(big, seqs...)},
+		"grayscale profile": {gray, iccSegments(grayProfile, 1)},
+		"CMYK profile":      {cmyk, iccSegments(cmykProfile, 1)},
+		"3CLR profile":      {baseJPEG(t), iccSegments(threeChannel, 1)},
+		"4CLR profile":      {cmyk, iccSegments(fourChannel, 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := withSegments(tt.base, tt.segs...)
+			if _, err := (Handler{}).Inspect(budget(), bytes.NewReader(in)); err != nil {
+				t.Errorf("Inspect: %v", err)
+			}
+			if err := (Handler{}).Strip(budget(), bytes.NewReader(in), io.Discard); !errors.Is(err, format.ErrUnsupported) {
+				t.Errorf("Strip = %v, want ErrUnsupported", err)
+			}
+			if err := (Handler{}).Verify(budget(), bytes.NewReader(in)); !errors.Is(err, format.ErrUnsupported) && !errors.Is(err, format.ErrMetadataRemains) {
+				t.Errorf("Verify = %v, want a failure", err)
+			}
+		})
 	}
 }

@@ -572,7 +572,7 @@ func (p *processor) iccSegment(data []byte) error {
 	case len(data) < len(prefixICC)+2:
 		// No room for the sequence number and count: libjpeg skips it.
 	case p.iccHeld+int64(len(data)) > icc.MaxSize:
-		// Too large for a matrix profile.
+		// An oversized profile cannot be classified within the budget.
 		p.releaseICC()
 		p.iccBroken = true
 	default:
@@ -596,11 +596,19 @@ func (p *processor) iccSegment(data []byte) error {
 // segment, if it isn't kept, is reported now.
 func (p *processor) identifyICC() error {
 	defer p.releaseICC()
-	s, err := p.assembleICC()
+	s, dataSpace, err := p.assembleICC()
 	if err != nil {
 		return err
 	}
-	if icc.Profile(s) != nil {
+	wantSpace := map[int]string{1: "GRAY", 3: "RGB ", 4: "CMYK"}[len(p.hdr.frame.comps)]
+	// ICC permits other signatures for the same channel count (3CLR,
+	// 4CLR and others). Only an RGB profile in a non-RGB image is known
+	// to be inapplicable here; all other unknown profiles are refused.
+	active := dataSpace != "" && (dataSpace != "RGB " || wantSpace == "RGB ")
+	if (active || p.iccBroken) && s == icc.Unknown && p.mode != modeInspect {
+		return unsupported("ICC profile color space cannot be preserved")
+	}
+	if dataSpace == wantSpace && icc.Profile(s) != nil {
 		p.hdr.icc = s
 		return nil
 	}
@@ -610,36 +618,36 @@ func (p *processor) identifyICC() error {
 	return nil
 }
 
-// assembleICC identifies the profile the parts make up, or returns
-// icc.Unknown if they don't make one up.
-func (p *processor) assembleICC() (icc.Space, error) {
-	if p.iccBroken || len(p.iccParts) == 0 || len(p.hdr.frame.comps) != 3 {
-		return icc.Unknown, nil
+// assembleICC identifies a complete profile. Invalid part sequences are
+// ignored by decoders, while an unrecognized active profile is refused.
+func (p *processor) assembleICC() (icc.Space, string, error) {
+	if p.iccBroken || len(p.iccParts) == 0 {
+		return icc.Unknown, "", nil
 	}
 	n := len(prefixICC)
 	count := int(p.iccParts[0][n+1])
 	if count != len(p.iccParts) {
-		return icc.Unknown, nil
+		return icc.Unknown, "", nil
 	}
 	ordered := make([][]byte, count)
 	size := 0
 	for _, part := range p.iccParts {
 		seq := int(part[n])
 		if seq == 0 || seq > count || int(part[n+1]) != count || ordered[seq-1] != nil {
-			return icc.Unknown, nil
+			return icc.Unknown, "", nil
 		}
 		ordered[seq-1] = part[n+2:]
 		size += len(part) - n - 2
 	}
 	if err := p.budget.Hold(int64(size)); err != nil {
-		return icc.Unknown, err
+		return icc.Unknown, "", err
 	}
 	defer p.budget.Release(int64(size))
 	profile := make([]byte, 0, size)
 	for _, part := range ordered {
 		profile = append(profile, part...)
 	}
-	return icc.Identify(profile), nil
+	return icc.Identify(profile), icc.DataSpace(profile), nil
 }
 
 func (p *processor) releaseICC() {

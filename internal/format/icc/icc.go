@@ -11,7 +11,8 @@
 //
 // Only matrix/TRC RGB profiles are recognized, by their colorants and tone
 // curves. Profiles with lookup tables (A2B0 and the like) are not: color
-// management uses the tables first, and they can describe anything.
+// management uses the tables first, and they can describe anything. Callers
+// refuse profiles they cannot replace without changing their colors.
 package icc
 
 import (
@@ -57,6 +58,23 @@ const maxTags = 100
 const maxCurve = 4096
 
 const headerLen = 128
+
+// HasSignature reports whether the bytes claim to be an ICC profile. A
+// malformed profile can still affect some viewers, so callers must not
+// discard one merely because Identify cannot classify it.
+func HasSignature(p []byte) bool {
+	return len(p) >= 40 && string(p[36:40]) == "acsp"
+}
+
+// DataSpace returns the profile's input color space, or an empty string when
+// its ICC signature is absent. Callers use it to distinguish profiles a
+// decoder applies from profiles with the wrong number of image channels.
+func DataSpace(p []byte) string {
+	if !HasSignature(p) {
+		return ""
+	}
+	return string(p[16:20])
+}
 
 // colorants are the red, green and blue columns of a space's matrix in
 // s15Fixed16, adapted to the D50 white of the profile connection space with

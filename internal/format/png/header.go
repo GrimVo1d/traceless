@@ -141,8 +141,8 @@ func span(size, start, step uint32) uint32 {
 //
 //   - iCCP: ICC profiles carry descriptions, copyright strings and creation
 //     dates that can identify a device or editing software. A profile of a
-//     space package icc knows is replaced by ours (see iccp); viewers fall
-//     back to sRGB, cHRM or gAMA for the others.
+//     space package icc knows is replaced by ours (see iccp); active profiles
+//     with unknown colors are refused.
 //   - pHYs: the pixel density only sets the print size, and values such as
 //     144 dpi identify the device (Retina screenshots).
 //   - sBIT: the original sample depth reveals the source; viewers don't need it.

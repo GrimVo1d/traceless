@@ -107,6 +107,7 @@ type processor struct {
 	pending     []pendingChunk // color space chunks not yet written
 	sawEXIF     bool           // an eXIf chunk was seen
 	sawICCP     bool           // an iCCP chunk was seen
+	unknownICC  bool           // an active profile cannot be rebuilt
 	orientation int            // EXIF orientation to keep, 0 if none
 
 	// Palette images: PLTE, tRNS and bKGD are made canonical once the image
@@ -449,6 +450,9 @@ func (p *processor) flushColorSpace() error {
 	for _, c := range p.pending {
 		present[c.h.Type] = true
 	}
+	if p.unknownICC && !present["cICP"] && p.mode != modeInspect {
+		return unsupported("ICC profile color space cannot be preserved")
+	}
 	for _, c := range p.pending {
 		if reason := overridden(c.h.Type, present); reason != "" {
 			if err := p.found(c.h.Type+" chunk", reason); err != nil {
@@ -513,15 +517,17 @@ func orientationChunk(o int) []byte {
 // iccp handles the first iCCP chunk; libpng ignores later ones. A profile
 // of a color space package icc knows is replaced: by an sRGB chunk for
 // sRGB, by our own profile for the others, which is then a color space
-// chunk like sRGB. Other profiles are dropped, and viewers fall back to
-// sRGB, cHRM or gAMA.
+// chunk like sRGB. An active profile whose colors we cannot reproduce is
+// refused instead of changing how the image looks.
 func (p *processor) iccp(h chunkHeader) error {
 	p.sawICCP = true
 	l := &p.layout
-	if l.sawImage || l.sawPalette || h.Length > maxChunkRead ||
-		l.hdr.colorType == colorGray || l.hdr.colorType == colorGrayAlpha {
-		// Decoders ignore a misplaced iCCP and an RGB profile for a gray
-		// image; a profile this large holds lookup tables.
+	if l.sawImage || l.sawPalette {
+		// Decoders ignore a misplaced iCCP.
+		return p.drop(h)
+	}
+	if h.Length > maxChunkRead {
+		p.unknownICC = true
 		return p.drop(h)
 	}
 	if err := p.budget.Hold(int64(h.Length)); err != nil {
@@ -532,9 +538,22 @@ func (p *processor) iccp(h chunkHeader) error {
 	if err != nil {
 		return err
 	}
-	space, err := p.profileSpace(data)
+	space, dataSpace, err := p.profileSpace(data)
 	if err != nil {
 		return err
+	}
+	wantSpace := "RGB "
+	if l.hdr.colorType == colorGray || l.hdr.colorType == colorGrayAlpha {
+		wantSpace = "GRAY"
+	}
+	if dataSpace == "RGB " && wantSpace == "GRAY" {
+		// An RGB profile in a grayscale image does not affect its colors.
+		return p.dropFrom(h, bytes.NewReader(data))
+	}
+	if space == icc.Unknown && dataSpace != "" {
+		// A later cICP chunk takes priority over this profile's colors.
+		p.unknownICC = true
+		return p.dropFrom(h, bytes.NewReader(data))
 	}
 
 	var kept *pendingChunk
@@ -567,20 +586,20 @@ const inflaterMemory = 96 << 10
 
 // profileSpace decompresses the profile of an iCCP chunk (name, NUL,
 // method, zlib data) and identifies its color space. A chunk that doesn't
-// decode, or a profile over icc.MaxSize, is icc.Unknown; only budget and
-// read errors are returned.
-func (p *processor) profileSpace(data []byte) (icc.Space, error) {
+// decode is ignored. An oversized profile is marked with "*" so Strip and
+// Verify refuse it without trying to decode an unbounded stream.
+func (p *processor) profileSpace(data []byte) (icc.Space, string, error) {
 	_, rest, ok := bytes.Cut(data, []byte{0})
 	if !ok || len(rest) < 1 || rest[0] != 0 {
-		return icc.Unknown, nil
+		return icc.Unknown, "", nil
 	}
 	if err := p.budget.Hold(inflaterMemory); err != nil {
-		return icc.Unknown, err
+		return icc.Unknown, "", err
 	}
 	defer p.budget.Release(inflaterMemory)
 	zr, err := zlib.NewReader(bytes.NewReader(rest[1:]))
 	if err != nil {
-		return icc.Unknown, nil // not a zlib stream: not a profile we know
+		return icc.Unknown, "", nil // not a zlib stream
 	}
 	profile := format.NewBuffer(p.budget)
 	defer profile.Release()
@@ -589,20 +608,20 @@ func (p *processor) profileSpace(data []byte) (icc.Space, error) {
 		n, err := zr.Read(b[:])
 		if n > 0 {
 			if err := p.budget.Inflate(int64(n)); err != nil {
-				return icc.Unknown, err
+				return icc.Unknown, "", err
 			}
 			if profile.Len()+n > icc.MaxSize {
-				return icc.Unknown, nil
+				return icc.Unknown, "*", nil
 			}
 			if _, err := profile.Write(b[:n]); err != nil {
-				return icc.Unknown, err
+				return icc.Unknown, "", err
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			return icc.Identify(profile.Bytes()), nil
+			return icc.Identify(profile.Bytes()), icc.DataSpace(profile.Bytes()), nil
 		}
 		if err != nil {
-			return icc.Unknown, nil // a broken stream: not a profile we know
+			return icc.Unknown, "", nil // a broken stream
 		}
 	}
 }

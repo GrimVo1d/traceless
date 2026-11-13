@@ -125,9 +125,10 @@ tag, so rotated photos still display upright.
 ## Limitations
 
 - Animated PNG (APNG) and arithmetic-coded JPEG are refused for now.
-- ICC color profiles are replaced: sRGB, Display P3 and Adobe RGB profiles
-  by a canonical one with the same colors, others removed, so images in
-  other color spaces (e.g. ProPhoto RGB) can look slightly different.
+- ICC color profiles for sRGB, Display P3 and Adobe RGB are replaced by
+  canonical color information without the original profile's metadata.
+  Images with an active profile whose colors cannot be reproduced (e.g.
+  ProPhoto RGB) are refused rather than silently changing their appearance.
 - ZIP archives are refused if they hold a file traceless can't clean, or
   use encryption, ZIP64 or names that are unsafe on Windows or macOS.
   Entry dates, permissions (except the execute bit), comments and macOS

@@ -27,7 +27,7 @@ var (
 )
 
 // Profiles of a known color space are replaced by ours, or by an sRGB
-// chunk; the colors chunks they override go; other profiles are dropped.
+// chunk; the color chunks they override go.
 func TestICCProfile(t *testing.T) {
 	ihdr, idat := plainChunks()
 	gray := ihdrChunk(4, 1, 8, colorGray, 0)
@@ -52,14 +52,14 @@ func TestICCProfile(t *testing.T) {
 			pngOf(ihdr, ours(icc.DisplayP3), idat, iendChunk)},
 		{"cICP overrides the profile", pngOf(ihdr, iccpChunk("x", vendorP3), encodeChunk("cICP", []byte{12, 13, 0, 1}), idat, iendChunk),
 			pngOf(ihdr, encodeChunk("cICP", []byte{12, 13, 0, 1}), idat, iendChunk)},
-		{"unknown profile", pngOf(ihdr, gama, iccpChunk("x", dciP3), idat, iendChunk),
-			pngOf(ihdr, gama, idat, iendChunk)},
+		{"cICP overrides an unknown profile", pngOf(ihdr, iccpChunk("x", dciP3), encodeChunk("cICP", []byte{12, 13, 0, 1}), idat, iendChunk),
+			pngOf(ihdr, encodeChunk("cICP", []byte{12, 13, 0, 1}), idat, iendChunk)},
 		{"RGB profile in a gray image", pngOf(gray, iccpChunk("x", vendorP3), grayIDAT, iendChunk),
 			pngOf(gray, grayIDAT, iendChunk)},
 		{"profile after PLTE", pngOf(ihdr, plte, iccpChunk("x", vendorP3), idat, iendChunk),
 			pngOf(ihdr, idat, iendChunk)},
-		{"second profile", pngOf(ihdr, iccpChunk("x", dciP3), iccpChunk("x", vendorP3), idat, iendChunk),
-			pngOf(ihdr, idat, iendChunk)},
+		{"second profile", pngOf(ihdr, iccpChunk("x", vendorP3), iccpChunk("x", dciP3), idat, iendChunk),
+			pngOf(ihdr, ours(icc.DisplayP3), idat, iendChunk)},
 		{"broken stream", pngOf(ihdr, encodeChunk("iCCP", join([]byte("x\x00\x00"), deflate(vendorP3)[:40])), idat, iendChunk),
 			pngOf(ihdr, idat, iendChunk)},
 		{"compression method 1", pngOf(ihdr, encodeChunk("iCCP", join([]byte("x\x00\x01"), deflate(vendorP3))), idat, iendChunk),
@@ -124,12 +124,33 @@ func TestCanonicalICCP(t *testing.T) {
 	}
 }
 
-// A profile that inflates past icc.MaxSize is dropped, not read whole.
-func TestICCProfileTooLarge(t *testing.T) {
+// An active profile that cannot be rebuilt is refused, including one that
+// exceeds the size cap before it can be classified.
+func TestICCProfileUnsupported(t *testing.T) {
 	ihdr, idat := plainChunks()
 	big := append(bytes.Clone(vendorP3), make([]byte, icc.MaxSize)...)
-	out := strip(t, pngOf(ihdr, iccpChunk("x", big), idat, iendChunk))
-	if !slices.Equal(chunkTypes(out), []string{"IHDR", "IDAT", "IEND"}) {
-		t.Errorf("Strip gives chunks %v", chunkTypes(out))
+	grayProfile := bytes.Clone(vendorP3)
+	copy(grayProfile[16:20], "GRAY")
+	otherSpace := bytes.Clone(vendorP3)
+	copy(otherSpace[16:20], "3CLR")
+	gray := ihdrChunk(4, 1, 8, colorGray, 0)
+	grayIDAT := encodeChunk("IDAT", deflate([]byte{0, 1, 2, 3, 4}))
+	for name, in := range map[string][]byte{
+		"other color space": pngOf(ihdr, iccpChunk("x", dciP3), idat, iendChunk),
+		"oversized profile": pngOf(ihdr, iccpChunk("x", big), idat, iendChunk),
+		"grayscale profile": pngOf(gray, iccpChunk("x", grayProfile), grayIDAT, iendChunk),
+		"other data space":  pngOf(ihdr, iccpChunk("x", otherSpace), idat, iendChunk),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := (Handler{}).Inspect(budget(), bytes.NewReader(in)); err != nil {
+				t.Errorf("Inspect: %v", err)
+			}
+			if err := (Handler{}).Strip(budget(), bytes.NewReader(in), io.Discard); !errors.Is(err, format.ErrUnsupported) {
+				t.Errorf("Strip = %v, want ErrUnsupported", err)
+			}
+			if err := (Handler{}).Verify(budget(), bytes.NewReader(in)); !errors.Is(err, format.ErrUnsupported) && !errors.Is(err, format.ErrMetadataRemains) {
+				t.Errorf("Verify = %v, want a failure", err)
+			}
+		})
 	}
 }
