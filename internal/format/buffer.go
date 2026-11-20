@@ -53,6 +53,12 @@ func (bf *Buffer) Discard(n int) {
 	}
 }
 
+// TrimEnd removes the last n bytes without changing the held capacity.
+// n must be no greater than Len.
+func (bf *Buffer) TrimEnd(n int) {
+	bf.buf = bf.buf[:len(bf.buf)-n]
+}
+
 // Release frees the buffer and returns its memory to the budget. The buffer
 // can be used again afterwards.
 func (bf *Buffer) Release() {

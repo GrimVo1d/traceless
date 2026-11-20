@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,16 +18,22 @@ import (
 
 	"traceless/internal/core"
 	"traceless/internal/format"
+	"traceless/internal/format/office"
 )
 
 const usage = `Usage:
   traceless inspect [-json] FILE... list the metadata in each file
   traceless strip [flags] FILE...   write a copy of each file without metadata
-  traceless verify FILE...          check that files contain no metadata
+  traceless verify [flags] FILE...          check that files contain no metadata
 
 Strip flags:
   -o PATH     output path (one input file only)
   -inplace    replace the input files
+  -comments delete|keep      choose how to handle Word comments
+  -hidden delete|keep        choose how to handle hidden Word text
+  -revisions accept|keep     choose how to handle tracked Word changes
+
+Keeping optional content marks the result partial.
 
 By default, strip writes NAME.clean.EXT next to each input, readable only by
 you, and never overwrites an existing file.
@@ -117,6 +124,10 @@ func runInspect(ctx context.Context, args []string) int {
 
 func runStrip(ctx context.Context, args []string) int {
 	fs := newFlagSet("strip")
+	comments := fs.String("comments", "", "delete or keep Word comments")
+	revisions := fs.String("revisions", "", "accept or keep tracked changes")
+	hidden := fs.String("hidden", "", "delete or keep hidden Word text")
+	input := bufio.NewReader(os.Stdin)
 	out := fs.String("o", "", "output path (one input file only)")
 	inplace := fs.Bool("inplace", false, "replace the input files")
 	if err := fs.Parse(args); err != nil || fs.NArg() == 0 {
@@ -127,6 +138,20 @@ func runStrip(ctx context.Context, args []string) int {
 	}
 	if *out != "" && fs.NArg() > 1 {
 		return usageError(errors.New("-o needs exactly one input file"))
+	}
+
+	hiddenDecision, err := choiceFlag(*hidden, "hidden", "delete")
+	if err != nil {
+		return usageError(err)
+	}
+	revisionDecision, err := choiceFlag(*revisions, "revisions", "accept")
+	if err != nil {
+		return usageError(err)
+	}
+	commentDecision, err := choiceFlag(*comments, "comments", "delete")
+	decisions := office.Handler{Hidden: hiddenDecision, Revisions: revisionDecision, Comments: commentDecision}
+	if err != nil {
+		return usageError(err)
 	}
 
 	code := exitOK
@@ -149,38 +174,84 @@ func runStrip(ctx context.Context, args []string) int {
 			ext := filepath.Ext(path)
 			dst = strings.TrimSuffix(path, ext) + ".clean" + ext
 		}
-		var h format.Handler
-		var err error
-		if *inplace {
-			h, err = core.StripInPlace(ctx, format.DefaultLimits, src)
-		} else {
-			h, err = core.StripFile(ctx, format.DefaultLimits, src, dst)
+		strip := func(options core.FileOptions) (format.Handler, error) {
+			if *inplace {
+				return options.StripInPlace(ctx, format.DefaultLimits, src)
+			}
+			return options.StripFile(ctx, format.DefaultLimits, src, dst)
+		}
+		h, err := strip(core.FileOptions{})
+		status := ""
+		if needsDecision(err) {
+			var options core.FileOptions
+			var retained string
+			options, retained, err = chooseContent(ctx, src, decisions, input)
+			if err == nil {
+				if retained != "" {
+					status = ", " + retained
+					if *out == "" && !*inplace {
+						ext := filepath.Ext(path)
+						dst = strings.TrimSuffix(path, ext) + ".partial" + ext
+					}
+				}
+				h, err = strip(options)
+			}
 		}
 		if err != nil {
 			code = fail(path, err)
 			continue
 		}
-		fmt.Printf("%s -> %s (%s)\n", safe(path), safe(dst), h.Name())
+		fmt.Printf("%s -> %s (%s%s)\n", safe(path), safe(dst), h.Name(), status)
 	}
 	return code
 }
 
 func runVerify(ctx context.Context, args []string) int {
 	fs := newFlagSet("verify")
+	comments := fs.String("comments", "", "delete or keep Word comments")
+	revisions := fs.String("revisions", "", "accept or keep tracked changes")
+	hidden := fs.String("hidden", "", "delete or keep hidden Word text")
+	input := bufio.NewReader(os.Stdin)
 	if err := fs.Parse(args); err != nil || fs.NArg() == 0 {
 		return usageError(err)
 	}
+	hiddenDecision, err := choiceFlag(*hidden, "hidden", "delete")
+	if err != nil {
+		return usageError(err)
+	}
+	revisionDecision, err := choiceFlag(*revisions, "revisions", "accept")
+	if err != nil {
+		return usageError(err)
+	}
+	commentDecision, err := choiceFlag(*comments, "comments", "delete")
+	decisions := office.Handler{Hidden: hiddenDecision, Revisions: revisionDecision, Comments: commentDecision}
+	if err != nil {
+		return usageError(err)
+	}
+
 	code := exitOK
 	for _, path := range fs.Args() {
 		if ctx.Err() != nil {
 			break
 		}
 		h, err := core.VerifyFile(ctx, format.DefaultLimits, path)
+		status := "clean"
+		if needsDecision(err) {
+			var options core.FileOptions
+			var retained string
+			options, retained, err = chooseContent(ctx, path, decisions, input)
+			if err == nil {
+				h, err = options.VerifyFile(ctx, format.DefaultLimits, path)
+				if retained != "" {
+					status = retained
+				}
+			}
+		}
 		if err != nil {
 			code = fail(path, err)
 			continue
 		}
-		fmt.Printf("%s (%s): clean\n", safe(path), h.Name())
+		fmt.Printf("%s (%s): %s\n", safe(path), h.Name(), status)
 	}
 	return code
 }

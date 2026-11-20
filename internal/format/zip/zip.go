@@ -50,9 +50,22 @@ import (
 
 // Handler handles ZIP archives. Formats returns the handlers that clean the
 // files inside; it may include this one, and the budget's depth limit stops
-// archives nested too deep.
+// archives nested too deep. Parts makes a fresh policy for a package format
+// such as Office, before the first entry is read, and gives it the shared
+// budget for package-wide records and work.
 type Handler struct {
 	Formats func() []format.Handler
+	Parts   func(*format.Budget) PartPolicy
+}
+
+// PartPolicy selects handlers for named parts and checks package-wide rules.
+// Resolve runs before magic-byte detection. Returning true with a nil handler
+// refuses the part. Finish runs only after the ZIP records have been checked.
+// Close releases package-wide memory on every exit path.
+type PartPolicy interface {
+	Resolve(name string, header []byte) (format.Handler, bool, error)
+	Finish() error
+	Close()
 }
 
 // Name implements format.Handler.
@@ -108,7 +121,11 @@ func (h Handler) processor(m mode, b *format.Budget) *processor {
 	if h.Formats != nil {
 		formats = h.Formats()
 	}
-	return &processor{mode: m, budget: b, formats: formats, report: format.Report{Unit: "entries"}}
+	var parts PartPolicy
+	if h.Parts != nil {
+		parts = h.Parts(b)
+	}
+	return &processor{mode: m, budget: b, formats: formats, parts: parts, report: format.Report{Unit: "entries"}}
 }
 
 type mode int
@@ -137,6 +154,7 @@ type processor struct {
 	mode    mode
 	budget  *format.Budget
 	formats []format.Handler
+	parts   PartPolicy
 	report  format.Report
 	rd      *reader
 	scratch []byte
@@ -203,6 +221,9 @@ func (e *entry) outMode() uint32 {
 }
 
 func (p *processor) run(r io.Reader) error {
+	if p.parts != nil {
+		defer p.parts.Close()
+	}
 	if err := p.budget.Hold(scratchLen); err != nil {
 		return err
 	}
@@ -249,6 +270,11 @@ func (p *processor) run(r io.Reader) error {
 	if err := p.end(cdStart, p.rd.off-4-cdStart); err != nil {
 		return err
 	}
+	if p.parts != nil {
+		if err := p.parts.Finish(); err != nil {
+			return err
+		}
+	}
 	return p.finish()
 }
 
@@ -275,6 +301,9 @@ func (p *processor) entry() error {
 	}
 	if err := checkName(h.name, h.flags); err != nil {
 		return err
+	}
+	if p.parts == nil && h.name == "[Content_Types].xml" {
+		return unsupported("OPC manifest requires a package handler")
 	}
 	if err := p.addName(h.name); err != nil {
 		return err
@@ -381,17 +410,49 @@ func (p *processor) contents(e *entry, cr *contentReader) error {
 	} else {
 		p.br.Reset(cr)
 	}
-	_, err := p.br.Peek(1)
+	first, err := p.br.Peek(1)
 	switch {
-	case errors.Is(err, io.EOF):
-		return p.writeEntry(e, nil)
 	case err != nil:
-		return err
-	case e.dir:
+		if !errors.Is(err, io.EOF) {
+			return err
+		}
+	case e.dir && len(first) > 0:
 		return malformed("folder %s holds data", quote(e.name))
 	}
-
-	h, err := format.Detect(p.br, p.formats)
+	if e.dir {
+		if p.parts != nil {
+			return unsupported("%s: package directory entries are not supported", quote(e.name))
+		}
+		return p.writeEntry(e, nil)
+	}
+	header, err := p.br.Peek(format.SniffLen)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	err = nil
+	var h format.Handler
+	var resolved bool
+	if p.parts != nil {
+		h, resolved, err = p.parts.Resolve(e.name, header)
+		if err != nil {
+			return err
+		}
+	}
+	if resolved && h == nil {
+		return unsupported("%s: no handler can clean this package part", quote(e.name))
+	}
+	if !resolved && len(header) == 0 {
+		if p.parts != nil {
+			if p.mode == modeInspect {
+				return p.group("Entries that can't be cleaned", e.name, 0)
+			}
+			return unsupported("%s: no handler can clean this package part", quote(e.name))
+		}
+		return p.writeEntry(e, nil)
+	}
+	if !resolved {
+		h, err = format.Detect(p.br, p.formats)
+	}
 	if errors.Is(err, format.ErrUnknownFormat) {
 		if p.mode != modeInspect {
 			return unsupported("%s: no handler can clean this format", quote(e.name))
@@ -449,7 +510,7 @@ func (p *processor) clean(e *entry, h format.Handler, w io.Writer) error {
 }
 
 func (p *processor) inspectEntry(e *entry, h format.Handler) error {
-	if p.report.Full() {
+	if p.report.Full() && p.parts == nil {
 		// Its fields would only be counted.
 		p.report.Add(format.Field{Name: "Entries not inspected"}, true, 0)
 		_, err := io.Copy(io.Discard, p.br)

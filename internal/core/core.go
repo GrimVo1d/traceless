@@ -5,7 +5,9 @@ package core
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 
 	"traceless/internal/format"
 	"traceless/internal/format/jpeg"
+	"traceless/internal/format/office"
 	"traceless/internal/format/png"
 	"traceless/internal/format/zip"
 )
@@ -27,8 +30,24 @@ func init() {
 	handlers = []format.Handler{
 		png.Handler{},
 		jpeg.Handler{},
+		office.Handler{},
 		zip.Handler{Formats: func() []format.Handler { return handlers }},
 	}
+}
+
+func detectFile(b *format.Budget, br *bufio.Reader, file *os.File, size int64) (format.Handler, error) {
+	h, err := format.Detect(br, handlers)
+	if _, generic := h.(zip.Handler); err != nil || !generic {
+		return h, err
+	}
+	ok, err := zip.HasOPCManifest(b, file, size)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return office.Handler{}, nil
+	}
+	return h, nil
 }
 
 // ErrHardLinked means an in-place strip was refused because other hard links
@@ -39,35 +58,92 @@ var ErrHardLinked = errors.New("file has other hard links that would keep the or
 // Every function here spends at most l, and returns an error wrapping
 // format.ErrLimit if the file needs more. The CLI passes format.DefaultLimits.
 func InspectFile(ctx context.Context, l format.Limits, path string) (format.Handler, []format.Field, error) {
-	f, _, err := openRegular(path)
+	return inspectFile(ctx, l, path, nil)
+}
+
+// InspectForDecision binds subsequent cleanup choices to the bytes inspected.
+func (o *FileOptions) InspectForDecision(ctx context.Context, l format.Limits, path string) (format.Handler, []format.Field, error) {
+	digest := sha256.New()
+	h, fields, err := inspectFile(ctx, l, path, digest)
+	if err == nil {
+		o.fingerprint = digest.Sum(nil)
+	}
+	return h, fields, err
+}
+
+func inspectFile(ctx context.Context, l format.Limits, path string, digest io.Writer) (format.Handler, []format.Field, error) {
+	f, info, err := openRegular(path)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer f.Close()
 
-	br := bufio.NewReader(ctxReader{ctx, f})
-	h, err := format.Detect(br, handlers)
+	var source io.Reader = ctxReader{ctx, f}
+	if digest != nil {
+		source = io.TeeReader(source, digest)
+	}
+	br := bufio.NewReader(source)
+	b := format.NewBudget(ctx, l)
+	h, err := detectFile(b, br, f, info.Size())
 	if err != nil {
 		return nil, nil, err
 	}
-	fields, err := h.Inspect(format.NewBudget(ctx, l), br)
+	fields, err := h.Inspect(b, br)
 	return h, fields, err
+}
+
+// FileOptions applies explicit cleanup choices to a single top-level document.
+type FileOptions struct {
+	DOCX        office.Handler
+	fingerprint []byte
+}
+
+var errInputChanged = errors.New("input changed after inspection")
+
+func (o FileOptions) reader(source io.Reader) (*bufio.Reader, func() error) {
+	if o.fingerprint == nil {
+		return bufio.NewReader(source), func() error { return nil }
+	}
+	digest := sha256.New()
+	return bufio.NewReader(io.TeeReader(source, digest)), func() error {
+		if !bytes.Equal(digest.Sum(nil), o.fingerprint) {
+			return errInputChanged
+		}
+		return nil
+	}
+}
+
+func (o FileOptions) handler(h format.Handler) format.Handler {
+	if _, ok := h.(office.Handler); ok {
+		return o.DOCX
+	}
+	return h
 }
 
 // VerifyFile checks that the file at path contains no metadata.
 func VerifyFile(ctx context.Context, l format.Limits, path string) (format.Handler, error) {
-	f, _, err := openRegular(path)
+	return (FileOptions{}).VerifyFile(ctx, l, path)
+}
+
+// VerifyFile checks the file under the supplied cleanup choices.
+func (o FileOptions) VerifyFile(ctx context.Context, l format.Limits, path string) (format.Handler, error) {
+	f, info, err := openRegular(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 
-	br := bufio.NewReader(ctxReader{ctx, f})
-	h, err := format.Detect(br, handlers)
+	br, check := o.reader(ctxReader{ctx, f})
+	b := format.NewBudget(ctx, l)
+	h, err := detectFile(b, br, f, info.Size())
 	if err != nil {
 		return nil, err
 	}
-	return h, h.Verify(format.NewBudget(ctx, l), br)
+	h = o.handler(h)
+	if err := h.Verify(b, br); err != nil {
+		return h, err
+	}
+	return h, check()
 }
 
 // StripFile writes a copy of src without metadata to a new file dst, created
@@ -77,17 +153,27 @@ func VerifyFile(ctx context.Context, l format.Limits, path string) (format.Handl
 // moved into place, so dst never holds partial or unverified output.
 // Canceling ctx stops the strip and removes the temporary file.
 func StripFile(ctx context.Context, l format.Limits, src, dst string) (format.Handler, error) {
-	return stripFile(ctx, l, src, dst, false)
+	return (FileOptions{}).StripFile(ctx, l, src, dst)
 }
 
 // StripInPlace replaces path with a copy without metadata, the same way
 // StripFile writes a new file. The file keeps its permission bits and must
 // have no other hard links, which would keep the original data reachable.
 func StripInPlace(ctx context.Context, l format.Limits, path string) (format.Handler, error) {
-	return stripFile(ctx, l, path, path, true)
+	return (FileOptions{}).StripInPlace(ctx, l, path)
 }
 
-func stripFile(ctx context.Context, l format.Limits, src, dst string, inPlace bool) (format.Handler, error) {
+// StripFile creates and verifies a copy under the supplied cleanup choices.
+func (o FileOptions) StripFile(ctx context.Context, l format.Limits, src, dst string) (format.Handler, error) {
+	return o.stripFile(ctx, l, src, dst, false)
+}
+
+// StripInPlace replaces the input after verifying it under the same choices.
+func (o FileOptions) StripInPlace(ctx context.Context, l format.Limits, path string) (format.Handler, error) {
+	return o.stripFile(ctx, l, path, path, true)
+}
+
+func (o FileOptions) stripFile(ctx context.Context, l format.Limits, src, dst string, inPlace bool) (format.Handler, error) {
 	in, info, err := openRegular(src)
 	if err != nil {
 		return nil, err
@@ -103,12 +189,14 @@ func stripFile(ctx context.Context, l format.Limits, src, dst string, inPlace bo
 		perm = info.Mode().Perm()
 	}
 
-	br := bufio.NewReader(ctxReader{ctx, in})
-	h, err := format.Detect(br, handlers)
+	br, check := o.reader(ctxReader{ctx, in})
+	b := format.NewBudget(ctx, l)
+	h, err := detectFile(b, br, in, info.Size())
 	if err != nil {
 		return nil, err
 	}
 
+	h = o.handler(h)
 	tmp, err := os.CreateTemp(filepath.Dir(dst), ".traceless-*")
 	if err != nil {
 		return h, err
@@ -123,9 +211,11 @@ func stripFile(ctx context.Context, l format.Limits, src, dst string, inPlace bo
 
 	// Strip and the check of its output share one budget, so the limits
 	// bound the whole call.
-	b := format.NewBudget(ctx, l)
 	bw := bufio.NewWriter(b.Writer(ctxWriter{ctx, tmp}))
 	if err := h.Strip(b, br, bw); err != nil {
+		return h, err
+	}
+	if err := check(); err != nil {
 		return h, err
 	}
 	if err := bw.Flush(); err != nil {
@@ -151,6 +241,15 @@ func stripFile(ctx context.Context, l format.Limits, src, dst string, inPlace bo
 	}
 
 	if inPlace {
+		if o.fingerprint != nil {
+			current, err := os.Lstat(dst)
+			if err != nil {
+				return h, err
+			}
+			if !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
+				return h, errInputChanged
+			}
+		}
 		if err := os.Rename(tmp.Name(), dst); err != nil {
 			return h, err
 		}

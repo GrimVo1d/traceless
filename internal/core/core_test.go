@@ -1,6 +1,7 @@
 package core
 
 import (
+	stdzip "archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -111,6 +112,75 @@ func TestStripArchive(t *testing.T) {
 		t.Errorf("StripFile with depth 0 = %v, want ErrLimit", err)
 	}
 	assertOnly(t, dir, "clean.zip")
+}
+
+func TestDOCXWithManifestLast(t *testing.T) {
+	src, err := stdzip.OpenReader("../format/office/testdata/metadata.docx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "input")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := stdzip.NewWriter(f)
+	for i := range src.File {
+		if err := z.Copy(src.File[(i+1)%len(src.File)]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, limits := context.Background(), format.DefaultLimits
+	h, fields, err := InspectFile(ctx, limits, path)
+	if err != nil || h.Name() != "DOCX" || len(fields) == 0 {
+		t.Fatalf("inspect: %v, %v, %v", h, fields, err)
+	}
+	if _, err := VerifyFile(ctx, limits, path); !errors.Is(err, format.ErrMetadataRemains) {
+		t.Fatalf("verify: %v", err)
+	}
+	dst := filepath.Join(dir, "output")
+	if _, err := StripFile(ctx, limits, path, dst); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("../format/office/testdata/clean.docx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("archive order changed the stripped document")
+	}
+}
+
+func TestStripSimpleDOCX(t *testing.T) {
+	const fixture = "../format/office/testdata/metadata.docx"
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "clean.docx")
+	h, err := StripFile(context.Background(), format.DefaultLimits, fixture, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Name() != "DOCX" {
+		t.Errorf("detected %s, want DOCX", h.Name())
+	}
+	if _, err := VerifyFile(context.Background(), format.DefaultLimits, dst); err != nil {
+		t.Errorf("VerifyFile stripped DOCX: %v", err)
+	}
+	if _, err := VerifyFile(context.Background(), format.DefaultLimits, fixture); !errors.Is(err, format.ErrMetadataRemains) {
+		t.Errorf("VerifyFile metadata DOCX = %v, want ErrMetadataRemains", err)
+	}
+	assertOnly(t, dir, "clean.docx")
 }
 
 func TestStripFileNeverOverwrites(t *testing.T) {
@@ -251,4 +321,32 @@ func TestRefusesNonRegularFiles(t *testing.T) {
 	if _, _, err := InspectFile(context.Background(), format.DefaultLimits, t.TempDir()); err == nil {
 		t.Error("InspectFile accepted a directory")
 	}
+}
+
+func TestDecisionRefusesReplacedInput(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "document.docx")
+	copyToSource := func(name string) {
+		data, err := os.ReadFile("../format/office/testdata/" + name + ".docx")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(src, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copyToSource("metadata")
+	ctx, limits := context.Background(), format.DefaultLimits
+	var options FileOptions
+	if _, _, err := options.InspectForDecision(ctx, limits, src); err != nil {
+		t.Fatal(err)
+	}
+	copyToSource("clean")
+	if _, err := options.StripFile(ctx, limits, src, filepath.Join(dir, "out.docx")); !errors.Is(err, errInputChanged) {
+		t.Fatalf("strip after replacement: %v", err)
+	}
+	if _, err := options.VerifyFile(ctx, limits, src); !errors.Is(err, errInputChanged) {
+		t.Fatalf("verify after replacement: %v", err)
+	}
+	assertOnly(t, dir, "document.docx")
 }

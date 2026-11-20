@@ -1,0 +1,174 @@
+# Office package design
+
+## Current implementation
+
+The working tree has a strict DOCX text subset. It validates the
+ZIP/OPC package, rebuilds document text and basic direct formatting, keeps
+external hyperlinks after reporting them, rebuilds text-only headers and
+footers, and removes package properties and editing session IDs. It canonicalizes
+redundant text/run boundaries and refuses invisible format characters, tiny
+text, and low-contrast explicit colors. Strip, Inspect, Verify, fixtures, and
+fuzz tests exist for this subset.
+
+Named paragraph and character styles are flattened into direct properties.
+Inheritance works for disjoint supported properties. The handler refuses
+conflicting overrides in those styles. Plain
+rectangular tables can have explicit grid widths and text paragraphs per cell.
+Single-level decimal and bullet lists remap used numbering definitions and
+instances. Plain footnotes with a label and paragraphs are rebuilt in reference
+order. Custom separators, multilevel numbering and list overrides are refused.
+
+Inline rectangular PNG and JPEG pictures in the main story are rebuilt and
+verified by the corresponding image handler. Cleaned bytes determine each
+media part name. Picture names, source filenames, titles and descriptions
+are removed. Crops, transforms other than the supported unscaled rectangle,
+and pictures smaller than 12 points in either dimension are refused.
+Widths, heights and other supported layout values remain visible properties.
+
+The CLI detects supported hidden runs, tracked text insertions and deletions,
+and plain review comments. Each has a separate per-file choice. Word authors,
+dates and source IDs are removed even when the user keeps the annotation.
+The strict subset excludes overlapping comment ranges, formatted comments,
+paragraph-level revisions, moves, and hidden drawings. Top-level DOCX
+detection checks the ZIP directory for a late manifest. The package walker
+validates all ZIP entries before allowing output.
+
+For Writer exports with document defaults, the handler also resolves a
+uniform effective paragraph style for printable ASCII text. It emits document
+defaults for that layout and rebuilds the active Latin font record. Unused
+styles, style names, editing properties and unused script-specific attributes
+are omitted. Font substitution hints must match a supported record. The
+proofing language is removed when automatic hyphenation is inactive. This path refuses mixed effective layouts, non-ASCII text and
+unsupported font or document features.
+
+Run `sh tools/docxcheck/test.sh` from the repository root to check both Writer
+exports end to end. The script strips, verifies and strips again, then uses
+LibreOffice and Poppler inside Docker to compare the text and every rendered
+page at 144 DPI. The fixtures cover normal and preformatted paragraphs.
+Writer's alternate core-properties relationship and late manifest are supported.
+The settings handler removes zoom and unused tab stops and rebuilds supported
+hyphenation and compatibility settings.
+
+## Scope
+
+DOCX is the first Office format. XLSX and PPTX use the same package layer
+later. A filename suffix never decides the format. The ZIP walker reads the
+archive once and identifies an Office package from its content types and
+package relationships. A package that cannot be identified or validated is
+refused; it is never treated as a clean ordinary ZIP.
+
+The first DOCX handler must support the parts needed for ordinary documents,
+including their images, styles, numbering, headers, footers, footnotes and
+relationships. It must refuse any part or XML feature it cannot inspect and
+rebuild. Macro, OLE, digital-signature and unknown extension parts are refused
+until a specific handler can account for them. Nested media use the existing
+core format handlers and the same budget.
+
+## Package boundary
+
+Keep the existing ZIP parser as the sole archive walker. It already checks
+that local headers, decompressed data and the central directory agree. Add a
+part-policy seam to that walker; the Office package layer uses it to choose
+the parser for each part and validate package-wide references. Do not pass
+the archive to a second ZIP reader with potentially different boundaries.
+
+The package layer validates `[Content_Types].xml` and every `.rels` part,
+resolves targets as package paths, checks that each internal target exists and
+has the declared content type, and rejects duplicate or ambiguous names.
+Directory ZIP entries are refused in an Office package; their names do not
+represent OPC parts and would otherwise survive without part validation.
+Package validation still reads control parts after the inspection report
+reaches its field limit.
+It must process relationships rather than assume that the main document lives
+at `word/document.xml`. External relationships remain only when their use is
+understood, and Inspect reports their targets. The package's relationship
+graph is rebuilt from the parts that survive stripping, with stable IDs and
+no dangling targets. The output's content types are rebuilt from those same
+parts.
+
+Canonical XML serializers for content types and relationship tables are
+available, but they must run only after the full package graph and all part
+cleanup decisions are known. The control-part handler still refuses Strip
+and Verify: writing an early table would preserve unused declarations or
+relationships to content removed later.
+The serializers derive content type declarations from surviving parts and
+require stable relationship IDs, order, and absolute internal targets. The
+document XML builder must remap every reference to a relationship ID before
+those tables can be written.
+The relationship planner normalizes target paths, merges duplicate edges,
+assigns stable IDs and returns the old-to-new ID map for that XML rewrite.
+A budget-charged Word relationship-attribute helper currently understands external
+hyperlinks, internal header/footer references and embedded PNG/JPEG images;
+it refuses unknown relationship-bearing elements and missing or wrong-type
+targets. It is not a document XML handler: the owning part still needs its
+own token-size, element and attribute rules before this helper can be used
+for output.
+
+Page size and margins are kept for layout fidelity after range checks,
+printable-area validation and decimal normalization. Their low twip digits remain a
+residual metadata channel; narrowing them to presets would alter documents
+whose line and page breaks depend on exact geometry. A redundant portrait
+orientation attribute is omitted. A no-grid document-grid pitch and the
+single-column spacing record are dropped because they have no effect in the
+supported layout subset.
+
+XML is parsed with depth, attribute, text, part-size and work limits. Each
+supported part has its own allowlist of elements and attributes that affect
+document content or rendering. Unknown markup and alternate-content branches
+are refused until their effective view can be established. Comments,
+processing instructions, unused namespaces and ignorable payloads do not
+survive merely because they are well-formed XML. Every emitted XML part is
+serialized from parsed values so Strip has one canonical output and Verify
+can check its fixed point.
+
+## Cleanup choices
+
+The core receives explicit per-file decisions for comments, tracked changes
+and hidden content. The CLI inspects a file before stripping, then asks once
+per content type found in that file. An empty answer asks again. When stdin
+is not a terminal, a file needing a decision is refused unless an explicit
+flag supplies it. Multiple files do not share an inferred answer.
+
+Deleting comments removes their text, authors and dates, anchors, related
+parts and relationships. Accepting revisions leaves the final accepted
+document state and removes deleted text and revision history. Hidden content
+is kept unless the user chooses to delete it; deletion is refused when the
+visible document cannot be kept working. External links are kept and
+reported; their deletion is left to the user.
+
+The user may choose to keep any optional content and still clean the rest.
+Such output uses `.partial` rather than `.clean`. Verify requires the same
+explicit keep/delete choices and reports retained content even when the
+canonical check succeeds. In-place stripping cannot express a `.partial`
+filename, so its result must be identified as partial in the CLI output.
+
+## Verification and limits
+
+Strip, Inspect and Verify share the package walker and part parsers. Strip's
+output must pass Verify under the same choices, Inspect must report no
+unrequested removals, and stripping twice under the same choices must write
+identical bytes. Each nested image or other media part uses its own handler's
+Strip and Verify. A failed output check prevents publication of the file.
+
+Part names, content types, relationship IDs and targets, XML nesting, total
+parts, decompressed bytes, memory held, work and output all need explicit
+limits charged to the shared `format.Budget`. Parsing must never allocate
+from an unchecked XML or ZIP length. The package walker must not retain the
+whole archive merely to resolve a later relationship; bounded per-part data
+and reference records are held only where the format requires them.
+
+## Implementation order
+
+1. Add the part-policy seam to the ZIP walker without changing ordinary ZIP
+   behavior, and test that unknown entries still fail closed.
+2. Identify and validate DOCX package content types and relationships.
+3. Rebuild the supported DOCX XML parts and nested media; add cleanup choices
+   and CLI prompts as soon as the first optional content is supported.
+4. Add synthetic metadata fixtures, malformed and bomb cases, golden output,
+   a fuzzer, and a DOCX openability check in Docker.
+5. Run the security reviewer and leak checker, then `make lint` and
+   `make race` before calling the handler complete.
+
+The package and relationship rules follow [ECMA-376 Part 2](https://ecma-international.org/publications-and-standards/standards/ecma-376/).
+The [Microsoft WordprocessingML structure guide](https://learn.microsoft.com/en-us/office/open-xml/word/structure-of-a-wordprocessingml-document)
+describes the document parts that the DOCX handler must account for.

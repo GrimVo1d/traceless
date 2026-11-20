@@ -105,6 +105,12 @@ go build -o traceless ./cmd/traceless
 
 traceless never overwrites an existing file unless you pass `-inplace`.
 
+For supported DOCX files, the CLI asks about comments, tracked changes and
+hidden text when it finds them. For noninteractive runs, pass the applicable
+flags to both `strip` and `verify`: `-comments delete|keep`,
+`-revisions accept|keep` and `-hidden delete|keep`. Keeping optional content
+produces a `.partial` file and verification reports what was kept.
+
 `verify` is strict: it passes only files that are exactly what `strip`
 writes, since an encoder's free choices (compression, Huffman tables, chunk
 and header layout) can hide data in a file that shows no metadata. A photo
@@ -120,7 +126,8 @@ tag, so rotated photos still display upright.
 | PNG | ✅ supported |
 | JPEG | ✅ baseline, extended and progressive |
 | ZIP | ✅ archives of files traceless cleans, nested archives too |
-| Office documents, PDF, MP4 / HEIC, audio | 🗺️ planned |
+| DOCX | Partial support for text, simple tables and lists, inline PNG/JPEG images and annotations. See [DOCX scope](docs/office.md). |
+| Other Office documents, PDF, MP4 / HEIC, audio | 🗺️ planned |
 
 ## Limitations
 
