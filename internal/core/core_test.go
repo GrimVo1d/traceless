@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -349,4 +350,43 @@ func TestDecisionRefusesReplacedInput(t *testing.T) {
 		t.Fatalf("verify after replacement: %v", err)
 	}
 	assertOnly(t, dir, "document.docx")
+}
+
+func TestInspectPresentation(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "slides.bin")
+	data, err := os.ReadFile("../format/office/testdata/metadata.pptx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(input, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, fields, err := InspectFile(t.Context(), format.DefaultLimits, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Name() != "PPTX" {
+		t.Fatal(h.Name())
+	}
+	for _, want := range []format.Field{
+		{Name: "Core property: creator", Value: "Fixture Author"},
+		{Name: "Core property: title", Value: "Project sample"},
+		{Name: "Custom property: Team", Value: "Test Group"},
+		{Name: "Notes slide part", Value: "/ppt/notesSlides/notesSlide1.xml"},
+	} {
+		if !slices.Contains(fields, want) {
+			t.Errorf("missing %v", want)
+		}
+	}
+	output := filepath.Join(dir, "clean.pptx")
+	if _, err := StripFile(t.Context(), format.DefaultLimits, input, output); !errors.Is(err, format.ErrUnsupported) {
+		t.Fatalf("strip: %v", err)
+	}
+	if _, err := os.Stat(output); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("output: %v", err)
+	}
+	if _, err := VerifyFile(t.Context(), format.DefaultLimits, input); !errors.Is(err, format.ErrUnsupported) {
+		t.Fatalf("verify: %v", err)
+	}
 }

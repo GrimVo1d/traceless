@@ -13,13 +13,14 @@ import (
 // directory and the OPC graph are validated. This costs memory, but makes
 // output decisions independent of the order of parts in the source archive.
 type capturedPackage struct {
-	budget *format.Budget
-	parts  map[string]*format.Buffer
-	ct     *ContentTypes
-	rels   map[string]*Relationships
-	main   string
-	held   int64
-	ready  bool
+	budget       *format.Budget
+	parts        map[string]*format.Buffer
+	ct           *ContentTypes
+	rels         map[string]*Relationships
+	main         string
+	held         int64
+	ready        bool
+	presentation bool
 }
 
 func (p *capturedPackage) Resolve(name string, _ []byte) (format.Handler, bool, error) {
@@ -72,7 +73,23 @@ func (p *capturedPackage) Finish() error {
 		}
 		p.rels[source] = rels
 	}
-	main, err := ValidateDOCX(p.ct, names, p.rels)
+	types := docxRelationshipTypes
+	if root := p.rels["/"]; root != nil {
+		for _, rel := range root.Items {
+			if rel.Type == officeDocumentRelationship && !rel.External {
+				target, err := ResolveTarget("/", rel.Target)
+				if err != nil {
+					return err
+				}
+				if ct.TypeOf(target) == pptMain {
+					p.presentation = true
+					types = pptRelationshipTypes
+					break
+				}
+			}
+		}
+	}
+	main, err := validateGraph(p.ct, names, p.rels, types)
 	if err != nil {
 		return err
 	}

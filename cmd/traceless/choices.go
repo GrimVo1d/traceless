@@ -28,7 +28,7 @@ func choiceFlag(value, flag, action string) (office.Decision, error) {
 }
 
 func needsDecision(err error) bool {
-	return errors.Is(err, office.ErrHiddenDecision) || errors.Is(err, office.ErrRevisionDecision) || errors.Is(err, office.ErrCommentDecision)
+	return errors.Is(err, office.ErrNotesDecision) || errors.Is(err, office.ErrHiddenDecision) || errors.Is(err, office.ErrRevisionDecision) || errors.Is(err, office.ErrCommentDecision)
 }
 
 // chooseContent binds each requested choice to one inspected file.
@@ -38,8 +38,10 @@ func chooseContent(ctx context.Context, path string, flags office.Handler, input
 	if err != nil {
 		return options, "", err
 	}
-	if _, ok := h.(office.Handler); !ok {
-		return options, "", errors.New("choices require a top-level DOCX")
+	switch h.(type) {
+	case office.Handler, office.Presentation:
+	default:
+		return options, "", errors.New("choices require a supported top-level Office document")
 	}
 	var kept []string
 	found := false
@@ -48,8 +50,12 @@ func chooseContent(ctx context.Context, path string, flags office.Handler, input
 		var flag, action, question string
 		var target *office.Decision
 		switch field.Name {
+		case office.NotesField:
+			decision, target, flag, action, question = flags.Notes, &options.DOCX.Notes, "notes", "delete", "Should traceless delete the speaker notes?"
 		case office.CommentField:
 			decision, target, flag, action, question = flags.Comments, &options.DOCX.Comments, "comments", "delete", "Should traceless delete the comments?"
+		case office.HiddenSlideField:
+			decision, target, flag, action, question = flags.Hidden, &options.DOCX.Hidden, "hidden", "delete", "Should traceless delete the hidden slides?"
 		case office.HiddenField:
 			decision, target, flag, action, question = flags.Hidden, &options.DOCX.Hidden, "hidden", "delete", "Should traceless delete the hidden text?"
 		case office.RevisionField:

@@ -88,6 +88,9 @@ func inspectFile(ctx context.Context, l format.Limits, path string, digest io.Wr
 	if err != nil {
 		return nil, nil, err
 	}
+	if _, ok := h.(office.Handler); ok {
+		return office.InspectOffice(b, br)
+	}
 	fields, err := h.Inspect(b, br)
 	return h, fields, err
 }
@@ -140,7 +143,12 @@ func (o FileOptions) VerifyFile(ctx context.Context, l format.Limits, path strin
 		return nil, err
 	}
 	h = o.handler(h)
-	if err := h.Verify(b, br); err != nil {
+	if doc, ok := h.(office.Handler); ok {
+		h, err = doc.VerifyOffice(b, br)
+	} else {
+		err = h.Verify(b, br)
+	}
+	if err != nil {
 		return h, err
 	}
 	return h, check()
@@ -212,7 +220,12 @@ func (o FileOptions) stripFile(ctx context.Context, l format.Limits, src, dst st
 	// Strip and the check of its output share one budget, so the limits
 	// bound the whole call.
 	bw := bufio.NewWriter(b.Writer(ctxWriter{ctx, tmp}))
-	if err := h.Strip(b, br, bw); err != nil {
+	if doc, ok := h.(office.Handler); ok {
+		h, err = doc.StripOffice(b, br, bw)
+	} else {
+		err = h.Strip(b, br, bw)
+	}
+	if err != nil {
 		return h, err
 	}
 	if err := check(); err != nil {

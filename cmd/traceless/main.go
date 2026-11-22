@@ -29,8 +29,9 @@ const usage = `Usage:
 Strip flags:
   -o PATH     output path (one input file only)
   -inplace    replace the input files
-  -comments delete|keep      choose how to handle Word comments
-  -hidden delete|keep        choose how to handle hidden Word text
+  -notes delete|keep         choose how to handle PowerPoint speaker notes
+  -comments delete|keep      choose how to handle comments
+  -hidden delete|keep        choose how to handle hidden text or slides
   -revisions accept|keep     choose how to handle tracked Word changes
 
 Keeping optional content marks the result partial.
@@ -124,9 +125,10 @@ func runInspect(ctx context.Context, args []string) int {
 
 func runStrip(ctx context.Context, args []string) int {
 	fs := newFlagSet("strip")
-	comments := fs.String("comments", "", "delete or keep Word comments")
+	notes := fs.String("notes", "", "delete or keep PowerPoint speaker notes")
+	comments := fs.String("comments", "", "delete or keep comments")
 	revisions := fs.String("revisions", "", "accept or keep tracked changes")
-	hidden := fs.String("hidden", "", "delete or keep hidden Word text")
+	hidden := fs.String("hidden", "", "delete or keep hidden text or slides")
 	input := bufio.NewReader(os.Stdin)
 	out := fs.String("o", "", "output path (one input file only)")
 	inplace := fs.Bool("inplace", false, "replace the input files")
@@ -148,8 +150,12 @@ func runStrip(ctx context.Context, args []string) int {
 	if err != nil {
 		return usageError(err)
 	}
+	noteDecision, err := choiceFlag(*notes, "notes", "delete")
+	if err != nil {
+		return usageError(err)
+	}
 	commentDecision, err := choiceFlag(*comments, "comments", "delete")
-	decisions := office.Handler{Hidden: hiddenDecision, Revisions: revisionDecision, Comments: commentDecision}
+	decisions := office.Handler{Notes: noteDecision, Hidden: hiddenDecision, Revisions: revisionDecision, Comments: commentDecision}
 	if err != nil {
 		return usageError(err)
 	}
@@ -208,9 +214,10 @@ func runStrip(ctx context.Context, args []string) int {
 
 func runVerify(ctx context.Context, args []string) int {
 	fs := newFlagSet("verify")
-	comments := fs.String("comments", "", "delete or keep Word comments")
+	notes := fs.String("notes", "", "delete or keep PowerPoint speaker notes")
+	comments := fs.String("comments", "", "delete or keep comments")
 	revisions := fs.String("revisions", "", "accept or keep tracked changes")
-	hidden := fs.String("hidden", "", "delete or keep hidden Word text")
+	hidden := fs.String("hidden", "", "delete or keep hidden text or slides")
 	input := bufio.NewReader(os.Stdin)
 	if err := fs.Parse(args); err != nil || fs.NArg() == 0 {
 		return usageError(err)
@@ -223,8 +230,12 @@ func runVerify(ctx context.Context, args []string) int {
 	if err != nil {
 		return usageError(err)
 	}
+	noteDecision, err := choiceFlag(*notes, "notes", "delete")
+	if err != nil {
+		return usageError(err)
+	}
 	commentDecision, err := choiceFlag(*comments, "comments", "delete")
-	decisions := office.Handler{Hidden: hiddenDecision, Revisions: revisionDecision, Comments: commentDecision}
+	decisions := office.Handler{Notes: noteDecision, Hidden: hiddenDecision, Revisions: revisionDecision, Comments: commentDecision}
 	if err != nil {
 		return usageError(err)
 	}

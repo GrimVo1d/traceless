@@ -51,8 +51,7 @@ hyphenation and compatibility settings.
 
 ## Scope
 
-DOCX is the first Office format. XLSX and PPTX use the same package layer
-later. A filename suffix never decides the format. The ZIP walker reads the
+DOCX and PPTX share the Office package layer. XLSX is planned. A filename suffix never decides the format. The ZIP walker reads the
 archive once and identifies an Office package from its content types and
 package relationships. A package that cannot be identified or validated is
 refused; it is never treated as a clean ordinary ZIP.
@@ -172,3 +171,57 @@ and reference records are held only where the format requires them.
 The package and relationship rules follow [ECMA-376 Part 2](https://ecma-international.org/publications-and-standards/standards/ecma-376/).
 The [Microsoft WordprocessingML structure guide](https://learn.microsoft.com/en-us/office/open-xml/word/structure-of-a-wordprocessingml-document)
 describes the document parts that the DOCX handler must account for.
+
+## PPTX slide decks
+
+The Office-template handler accepts up to 256 ordered slides with the
+standard title, title-and-content and blank layouts from the python-pptx
+default Office template. It checks the complete master, theme, layout and
+table-style parts against their known bytes. The physical slide presets
+are 10 by 7.5 inches and 13⅓ by 7.5 inches. Typical supported content
+includes multiple paragraphs, nested list levels
+from the layout, bold and italic runs, explicit text sizes, external
+hyperlinks, rectangular tables and uncropped PNG/JPEG pictures.
+
+The builder remaps slide, shape and relationship IDs, removes source names,
+drops document properties, the preview and recognized printer settings,
+and rebuilds each referenced image with the same handlers used for
+standalone files. Used link targets remain visible in the inspection report.
+Slide order, text, box geometry, table widths and heights, image pixels and
+rendered formatting are content. Geometry retains its low coordinate bits.
+Unrecognized themes, masters, transitions, animation, overlapping or
+off-slide shapes, unsupported scripts or styles and uninspectable package
+parts prevent cleanup. These limits apply to files saved by any editor.
+
+The CLI asks separately about speaker notes, classic comments and hidden
+slides. Noninteractive calls can pass `-notes delete|keep`,
+`-comments delete|keep`, and `-hidden delete|keep`. Kept comments use an
+anonymous author and discard authors' names, initials and timestamps.
+Keeping review content gives a partial result and verification asks for
+the same choices. Deleting a hidden slide with attached review content
+or deleting every slide is refused.
+
+The test decks in `internal/format/office/testdata/office-deck.pptx` and
+`office-review.pptx` cover an ordinary three-slide presentation and its
+annotated variant. Pixel and text comparisons use LibreOffice Impress.
+Native Microsoft PowerPoint rendering has not been verified.
+
+### Single-slide Impress layout
+
+The separate Impress path accepts one slide with one visible line of printable ASCII in the
+18-point DejaVu Sans text box from the bundled Impress layout. The box may
+move or resize within the slide if the full line fits. Its position and
+size are visible layout properties and survive cleanup.
+
+The layout reference in `internal/format/office/impress-blank.pptx` comes
+from a synthetic LibreOffice Impress 7.4.7.2 export. It contains fixed master,
+theme, layout, presentation and relationship parts. Its package properties
+were removed, its shape IDs normalized and its sample text replaced with
+a placeholder. Input must match those fixed parts. The cleaner builds
+the slide from the reference, normalized coordinates and escaped text.
+It removes supported document properties, shape names, descriptions, titles,
+source IDs, XML comments on the slide and ZIP metadata. The full rebuilt
+package must pass byte-for-byte verification. Notes, comments, images,
+other masters and additional slides currently prevent cleanup.
+
+The end-to-end fixture is `internal/format/office/testdata/impress-text.pptx`.

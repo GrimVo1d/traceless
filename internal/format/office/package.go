@@ -109,6 +109,10 @@ func ResolveTarget(source, target string) (string, error) {
 // Part handlers remain responsible for validating and rebuilding their own
 // content; a valid package graph alone is not a clean document.
 func ValidateDOCX(ct *ContentTypes, parts map[string]bool, rels map[string]*Relationships) (string, error) {
+	return validateGraph(ct, parts, rels, docxRelationshipTypes)
+}
+
+func validateGraph(ct *ContentTypes, parts map[string]bool, rels map[string]*Relationships, types map[string]string) (string, error) {
 	if ct == nil || !parts["/_rels/.rels"] || !parts["/[Content_Types].xml"] || rels["/"] == nil {
 		return "", malformed("missing package control parts")
 	}
@@ -154,7 +158,7 @@ func ValidateDOCX(ct *ContentTypes, parts map[string]bool, rels map[string]*Rela
 				}
 				continue
 			}
-			expected, understood := docxRelationshipTypes[rel.Type]
+			expected, understood := types[rel.Type]
 			if !understood || rel.Type == officeDocumentRelationship && source != "/" {
 				return "", unsupported("relationship type is not understood")
 			}
@@ -182,7 +186,7 @@ func ValidateDOCX(ct *ContentTypes, parts map[string]bool, rels map[string]*Rela
 		}
 	}
 	if main == "" {
-		return "", unsupported("not a DOCX package")
+		return "", unsupported("missing main Office document")
 	}
 	return main, nil
 }

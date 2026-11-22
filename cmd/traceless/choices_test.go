@@ -43,3 +43,25 @@ func TestReviewChoicesCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestPresentationChoicesCLI(t *testing.T) {
+	src, e := os.ReadFile("../../internal/format/office/testdata/office-review.pptx")
+	if e != nil {
+		t.Fatal(e)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "review.pptx")
+	if e = os.WriteFile(path, src, 0600); e != nil {
+		t.Fatal(e)
+	}
+	for _, tc := range []struct{ choice, suffix string }{{"keep", "partial"}, {"delete", "clean"}} {
+		flags := []string{"-notes", tc.choice, "-hidden", tc.choice, "-comments", tc.choice}
+		if code := run(append(append([]string{"strip"}, flags...), path)); code != exitOK {
+			t.Fatalf("strip %s: %d", tc.choice, code)
+		}
+		dst := filepath.Join(dir, "review."+tc.suffix+".pptx")
+		if code := run(append(append([]string{"verify"}, flags...), dst)); code != exitOK {
+			t.Fatalf("verify %s: %d", tc.choice, code)
+		}
+	}
+}

@@ -34,6 +34,7 @@ const (
 // part. Other ZIPs remain with the generic ZIP handler and fail closed if
 // their entries are not understood.
 type Handler struct {
+	Notes     Decision
 	Hidden    Decision
 	Revisions Decision
 	Comments  Decision
@@ -93,6 +94,28 @@ func (Handler) Inspect(b *format.Budget, r io.Reader) ([]format.Field, error) {
 		return nil, err
 	}
 	defer p.Release()
+	if p.presentation {
+		return nil, unsupported("expected DOCX, found PPTX")
+	}
+	return inspectDocument(b, p, archiveFields)
+}
+
+// InspectOffice identifies the Office family from the validated package graph.
+func InspectOffice(b *format.Budget, r io.Reader) (format.Handler, []format.Field, error) {
+	p, fields, err := capturePackage(b, r)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer p.Release()
+	if p.presentation {
+		fields, err = inspectPresentation(b, p, fields)
+		return Presentation{}, fields, err
+	}
+	fields, err = inspectDocument(b, p, fields)
+	return Handler{}, fields, err
+}
+
+func inspectDocument(b *format.Budget, p *capturedPackage, archiveFields []format.Field) ([]format.Field, error) {
 	origins := make(map[string]string)
 	choices := storyChoices{hidden: Keep, revisions: Keep, comments: Keep}
 	out, err := prepareSimpleDOCX(b, p, origins, &choices)
@@ -147,20 +170,31 @@ func (h Handler) Strip(b *format.Budget, r io.Reader, w io.Writer) error {
 		return err
 	}
 	defer p.Release()
+	if p.presentation {
+		return unsupported("expected DOCX, found PPTX")
+	}
+	return h.stripDocument(b, p, w)
+}
+
+func (h Handler) stripDocument(b *format.Budget, p *capturedPackage, w io.Writer) error {
 	out, err := prepareSimpleDOCX(b, p, nil, &storyChoices{hidden: h.Hidden, revisions: h.Revisions, comments: h.Comments})
 	if err != nil {
 		return err
 	}
 	defer releaseParts(out)
-	return writeSimpleDOCX(b, w, out)
+	return writeOfficePackage(b, w, out)
 }
 
-var errDOCXMetadata = fmt.Errorf("office: %w: DOCX differs from rebuilt output", format.ErrMetadataRemains)
+var errOfficeMetadata = fmt.Errorf("office: %w: Office package differs from rebuilt output", format.ErrMetadataRemains)
 
 // Verify holds the input under the shared memory budget, then compares the
 // full rebuild against it. DOCX validation needs the whole package before it
 // can write output, which exceeds VerifyFixedPoint's 4 MiB streaming lag.
 func (h Handler) Verify(b *format.Budget, r io.Reader) error {
+	return verifyOfficeBytes(b, r, h.Strip)
+}
+
+func verifyOfficeBytes(b *format.Budget, r io.Reader, strip func(*format.Budget, io.Reader, io.Writer) error) error {
 	raw := format.NewBuffer(b)
 	defer raw.Release()
 	if err := b.Hold(captureCopyMemory); err != nil {
@@ -172,11 +206,11 @@ func (h Handler) Verify(b *format.Budget, r io.Reader) error {
 		return err
 	}
 	compare := &docxCompareWriter{original: raw.Bytes()}
-	if err := h.Strip(b, bytes.NewReader(raw.Bytes()), b.Writer(compare)); err != nil {
+	if err := strip(b, bytes.NewReader(raw.Bytes()), b.Writer(compare)); err != nil {
 		return err
 	}
 	if compare.offset != len(compare.original) {
-		return errDOCXMetadata
+		return errOfficeMetadata
 	}
 	return nil
 }
@@ -188,7 +222,7 @@ type docxCompareWriter struct {
 
 func (w *docxCompareWriter) Write(p []byte) (int, error) {
 	if len(p) > len(w.original)-w.offset || !bytes.Equal(p, w.original[w.offset:w.offset+len(p)]) {
-		return 0, errDOCXMetadata
+		return 0, errOfficeMetadata
 	}
 	w.offset += len(p)
 	return len(p), nil
@@ -217,7 +251,7 @@ func sortedPartsBuffers(parts map[string]*format.Buffer) []string {
 	return names
 }
 
-func writeSimpleDOCX(b *format.Budget, w io.Writer, parts map[string]*format.Buffer) error {
+func writeOfficePackage(b *format.Budget, w io.Writer, parts map[string]*format.Buffer) error {
 	if err := b.Hold(officeZIPWriterMemory); err != nil {
 		return err
 	}
@@ -781,4 +815,30 @@ func rebuildImage(b *format.Budget, typ string, input *format.Buffer) (string, *
 	}
 	name := fmt.Sprintf("/word/media/%x.%s", sha256.Sum256(data.Bytes()), ext)
 	return name, data, nil
+}
+
+// StripOffice selects the Office family after the shared ZIP walker validates
+// the input. The returned handler verifies the resulting family's output.
+func (h Handler) StripOffice(b *format.Budget, r io.Reader, w io.Writer) (format.Handler, error) {
+	p, _, err := capturePackage(b, r)
+	if err != nil {
+		return h, err
+	}
+	defer p.Release()
+	if p.presentation {
+		ppt := Presentation{Notes: h.Notes, Comments: h.Comments, Hidden: h.Hidden}
+		return ppt, ppt.strip(b, p, w)
+	}
+	return h, h.stripDocument(b, p, w)
+}
+
+// VerifyOffice identifies the family during the canonical byte comparison.
+func (h Handler) VerifyOffice(b *format.Budget, r io.Reader) (format.Handler, error) {
+	var family format.Handler = h
+	err := verifyOfficeBytes(b, r, func(b *format.Budget, r io.Reader, w io.Writer) error {
+		var err error
+		family, err = h.StripOffice(b, r, w)
+		return err
+	})
+	return family, err
 }

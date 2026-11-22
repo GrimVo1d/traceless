@@ -127,6 +127,7 @@ tag, so rotated photos still display upright.
 | JPEG | ✅ baseline, extended and progressive |
 | ZIP | ✅ archives of files traceless cleans, nested archives too |
 | DOCX | Partial support for text, simple tables and lists, inline PNG/JPEG images and annotations. See [DOCX scope](docs/office.md). |
+| PPTX | Local `inspect` reports core and custom properties, extended properties, classic comment and notes parts, external hyperlinks and findings in supported PNG/JPEG media. `strip` and `verify` rebuild supported Office-template decks with titles, text, lists, tables, pictures and hyperlinks. Speaker notes, classic comments and hidden slides have per-file choices. See [PPTX scope](docs/office.md#pptx-slide-decks). |
 | Other Office documents, PDF, MP4 / HEIC, audio | 🗺️ planned |
 
 ## Limitations
