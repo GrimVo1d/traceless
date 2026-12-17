@@ -315,7 +315,7 @@ func TestDOCXHandlerRebuildsTextHeaderAndFooter(t *testing.T) {
 }
 
 func FuzzDOCXHandler(f *testing.F) {
-	for _, name := range []string{"metadata", "writer-text", "writer-preformatted"} {
+	for _, name := range []string{"metadata", "writer-text", "writer-preformatted", "word-report", "word-mixed", "writer-mixed", "word-default", "word-inherited"} {
 		fixture, err := os.ReadFile("testdata/" + name + ".docx")
 		if err != nil {
 			f.Fatal(err)
@@ -329,6 +329,7 @@ func FuzzDOCXHandler(f *testing.F) {
 		l.Decompressed = 64 << 20
 		l.Work = 64 << 20
 		b := format.NewBudget(context.Background(), l)
+		_, _ = (Handler{}).Inspect(b, bytes.NewReader(data))
 		var out bytes.Buffer
 		err := (Handler{}).Strip(b, bytes.NewReader(data), &out)
 		if err == nil {

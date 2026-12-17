@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"traceless/internal/format"
 )
@@ -106,11 +107,15 @@ type writerStyle struct {
 }
 
 type writerLayout struct {
+	defaultID       string
+	defaultOutput   string
 	autoHyphenation bool
 	usesHyphenation bool
 	defaults        map[string]string
 	styles          map[string]*writerStyle
 	active          map[string]string
+	layouts         []map[string]string
+	current         int
 }
 
 func leafValue(n *auxNode) (string, error) {
@@ -146,8 +151,8 @@ func layoutProperties(group *auxNode, props map[string]string) error {
 		switch key {
 		case "rPr/rFonts":
 			font := p.a["ascii"]
-			if !knownFont(font) {
-				return unsupported("unknown Latin typeface")
+			if !knownFont(font) || p.a["hAnsi"] != font {
+				return unsupported("unknown primary typeface")
 			}
 			for k, v := range p.a {
 				if !slices.Contains([]string{"ascii", "hAnsi", "eastAsia", "cs"}, k) || !knownFont(v) {
@@ -191,7 +196,7 @@ func layoutProperties(group *auxNode, props map[string]string) error {
 				return unsupported("bidirectional paragraph layout")
 			}
 			continue
-		case "pPr/keepNext", "pPr/widowControl", "pPr/suppressAutoHyphens", "pPr/suppressLineNumbers", "rPr/i", "rPr/iCs":
+		case "pPr/keepNext", "pPr/widowControl", "pPr/suppressAutoHyphens", "pPr/suppressLineNumbers", "rPr/i", "rPr/iCs", "rPr/b", "rPr/bCs", "pPr/keepLines":
 			v := "1"
 			if len(p.a) > 0 {
 				raw, err := leafValue(p)
@@ -206,7 +211,7 @@ func layoutProperties(group *auxNode, props map[string]string) error {
 					return unsupported("unknown layout toggle")
 				}
 			}
-			if p.name == "iCs" || p.name == "suppressLineNumbers" {
+			if p.name == "bCs" || p.name == "iCs" || p.name == "suppressLineNumbers" {
 				continue
 			}
 			attr = ` w:val="` + v + `"`
@@ -216,10 +221,16 @@ func layoutProperties(group *auxNode, props map[string]string) error {
 				t.Attr = append(t.Attr, xml.Attr{Name: xml.Name{Space: wordprocessingNS, Local: k}, Value: v})
 			}
 			var err error
-			attr, err = simplePropertyAttributes(t)
+			attr, err = propertyAttributes(t, true)
 			if err != nil {
 				return err
 			}
+			// Spacing inherits by attribute, including explicit zeroes.
+			for _, field := range strings.Fields(attr) {
+				key, _, _ := strings.Cut(field, "=")
+				props["spacing/"+key] = " " + field
+			}
+			continue
 		default:
 			return unsupported("unknown Word style property")
 		}
@@ -235,6 +246,7 @@ func parseWriterLayout(b *format.Budget, data []byte) (*writerLayout, error) {
 	}
 	l := &writerLayout{defaults: make(map[string]string), styles: make(map[string]*writerStyle)}
 	haveDefaults := false
+	names := map[string]bool{}
 	for _, n := range root.children {
 		switch n.name {
 		case "docDefaults":
@@ -244,6 +256,10 @@ func parseWriterLayout(b *format.Budget, data []byte) (*writerLayout, error) {
 			haveDefaults = true
 			seen := map[string]bool{}
 			for _, g := range n.children {
+				if !seen[g.name] && len(g.a) == 0 && len(g.children) == 0 && (g.name == "pPrDefault" || g.name == "rPrDefault") {
+					seen[g.name] = true
+					continue
+				}
 				if seen[g.name] || len(g.a) != 0 || len(g.children) != 1 || g.name != "pPrDefault" && g.name != "rPrDefault" || g.children[0].name != strings.TrimSuffix(g.name, "Default") {
 					return nil, unsupported("unknown document defaults")
 				}
@@ -254,6 +270,16 @@ func parseWriterLayout(b *format.Budget, data []byte) (*writerLayout, error) {
 			}
 		case "style":
 			id := n.a["styleId"]
+			if flag, ok := n.a["default"]; ok {
+				if (flag != "1" && flag != "true") || l.defaultID != "" {
+					return nil, unsupported("ambiguous default paragraph style")
+				}
+				l.defaultID = id
+				delete(n.a, "default")
+			}
+			if n.a["customStyle"] == "1" {
+				delete(n.a, "customStyle")
+			}
 			if id == "" || len(n.a) != 2 || n.a["type"] != "paragraph" || l.styles[id] != nil || len(l.styles) >= 256 {
 				return nil, unsupported("unsupported paragraph style")
 			}
@@ -271,10 +297,28 @@ func parseWriterLayout(b *format.Budget, data []byte) (*writerLayout, error) {
 					if err != nil || v == "" {
 						return nil, unsupported("invalid style record")
 					}
+					if g.name == "name" {
+						if names[v] {
+							return nil, unsupported("duplicate paragraph style name")
+						}
+						names[v] = true
+					}
 					if g.name == "basedOn" {
 						s.base = v
 					}
-				case "qFormat":
+				case "rsid", "uiPriority":
+					v, err := leafValue(g)
+					if err != nil {
+						return nil, err
+					}
+					if g.name == "rsid" {
+						if _, err = strconv.ParseUint(v, 16, 32); err != nil || len(v) != 8 {
+							return nil, malformed("invalid style editing ID")
+						}
+					} else if _, err = strconv.ParseUint(v, 10, 8); err != nil {
+						return nil, malformed("invalid style priority")
+					}
+				case "qFormat", "semiHidden", "unhideWhenUsed":
 					if len(g.a) != 0 || len(g.children) != 0 {
 						return nil, unsupported("unknown style option")
 					}
@@ -285,6 +329,9 @@ func parseWriterLayout(b *format.Budget, data []byte) (*writerLayout, error) {
 				default:
 					return nil, unsupported("unknown style element")
 				}
+			}
+			if !seen["name"] {
+				return nil, unsupported("unnamed paragraph style")
 			}
 		default:
 			return nil, unsupported("unknown styles element")
@@ -306,6 +353,9 @@ func parseWriterLayout(b *format.Budget, data []byte) (*writerLayout, error) {
 
 func (l *writerLayout) selectStyle(b *format.Budget, id string) error {
 	var chain []*writerStyle
+	if id == "" {
+		id = l.defaultID
+	}
 	if id == "" && len(l.styles) != 0 {
 		return unsupported("implicit Writer paragraph style")
 	}
@@ -323,17 +373,22 @@ func (l *writerLayout) selectStyle(b *format.Budget, id string) error {
 	props := maps.Clone(l.defaults)
 	for _, s := range slices.Backward(chain) {
 		// Inherited toggle properties require Word's toggle semantics.
-		if _, ok := s.props["rPr/i"]; ok {
-			if _, base := props["rPr/i"]; base {
-				return unsupported("overlapping italic style toggles")
-			}
-		}
-		if own, ok := s.props["pPr/spacing"]; ok {
-			if base, ok := props["pPr/spacing"]; ok && base != own {
-				return unsupported("overlapping paragraph spacing properties")
+		for _, key := range []string{"rPr/i", "rPr/b"} {
+			if _, ok := s.props[key]; ok && props[key] != "" {
+				return unsupported("overlapping style toggles")
 			}
 		}
 		maps.Copy(props, s.props)
+	}
+	for _, key := range []string{"w:before", "w:after", "w:line", "w:lineRule"} {
+		if v, ok := props["spacing/"+key]; ok {
+			// An explicit zero can cancel inherited spacing. Once inheritance
+			// is resolved, zero before the paragraph is the default.
+			if v != ` w:before="0"` {
+				props["pPr/spacing"] += v
+			}
+			delete(props, "spacing/"+key)
+		}
 	}
 	if props["rPr/rFonts"] == "" || props["rPr/sz"] == "" {
 		return unsupported("incomplete Writer text layout")
@@ -360,27 +415,69 @@ func (l *writerLayout) selectStyle(b *format.Budget, id string) error {
 		return unsupported("mixed Writer hyphenation")
 	}
 	l.usesHyphenation = hyphenates
-	if l.active != nil && !maps.Equal(l.active, props) {
-		return unsupported("mixed effective Writer paragraph styles")
-	}
 	l.active = props
+	for i, existing := range l.layouts {
+		if err := b.Work(int64(1 + len(existing))); err != nil {
+			return err
+		}
+		if maps.Equal(existing, props) {
+			l.current = i
+			return nil
+		}
+	}
+	if len(l.layouts) >= 64 {
+		return unsupported("too many effective paragraph styles")
+	}
+	l.current = len(l.layouts)
+	l.layouts = append(l.layouts, props)
 	return nil
 }
 
+func (l *writerLayout) styleID() string {
+	return "P" + strconv.Itoa(l.current+1)
+}
+
+// Use generated IDs in first-use order. Never copy source names, unused
+// definitions or the original inheritance graph into the rebuilt document.
 func (l *writerLayout) write(w io.Writer) error {
 	var s strings.Builder
-	s.WriteString(`<w:styles xmlns:w="` + wordprocessingNS + `"><w:docDefaults>`)
-	for _, group := range []string{"rPr", "pPr"} {
-		s.WriteString("<w:" + group + "Default><w:" + group + ">")
-		for _, name := range []string{"rFonts", "i", "kern", "sz", "lang", "keepNext", "widowControl", "suppressLineNumbers", "suppressAutoHyphens", "spacing"} {
-			if a, ok := l.active[group+"/"+name]; ok {
-				s.WriteString("<w:" + name + a + "/>")
-			}
-		}
-		s.WriteString("</w:" + group + "></w:" + group + "Default>")
+	s.WriteString(`<w:styles xmlns:w="` + wordprocessingNS + `">`)
+	if len(l.layouts) > 1 {
+		s.WriteString("<w:docDefaults/>")
 	}
-	s.WriteString("</w:docDefaults></w:styles>")
+	for i, props := range l.layouts {
+		if len(l.layouts) == 1 {
+			s.WriteString("<w:docDefaults>")
+			for _, group := range []string{"rPr", "pPr"} {
+				s.WriteString("<w:" + group + "Default>")
+				writeLayoutGroup(&s, props, group)
+				s.WriteString("</w:" + group + "Default>")
+			}
+			s.WriteString("</w:docDefaults>")
+		} else {
+			id := "P" + strconv.Itoa(i+1)
+			flag := ""
+			if id == l.defaultOutput {
+				flag = ` w:default="1"`
+			}
+			s.WriteString(`<w:style w:type="paragraph"` + flag + ` w:styleId="` + id + `"><w:name w:val="` + id + `"/>`)
+			writeLayoutGroup(&s, props, "pPr")
+			writeLayoutGroup(&s, props, "rPr")
+			s.WriteString("</w:style>")
+		}
+	}
+	s.WriteString("</w:styles>")
 	return writeString(w, s.String())
+}
+
+func writeLayoutGroup(s *strings.Builder, props map[string]string, group string) {
+	s.WriteString("<w:" + group + ">")
+	for _, name := range []string{"rFonts", "b", "i", "kern", "sz", "lang", "keepNext", "keepLines", "widowControl", "spacing"} {
+		if a, ok := props[group+"/"+name]; ok {
+			s.WriteString("<w:" + name + a + "/>")
+		}
+	}
+	s.WriteString("</w:" + group + ">")
 }
 
 // tokens removes redundant editor defaults only in their defined contexts.
@@ -389,6 +486,7 @@ func (l *writerLayout) tokens(b *format.Budget, r io.Reader, visit func(xml.Toke
 	var stack []string
 	var skipped xml.Name
 	var style string
+	mixed := len(l.layouts) > 1
 	pPrFirst := false
 	var seen map[string]bool
 	return wordTokens(b, r, func(token xml.Token) error {
@@ -416,7 +514,7 @@ func (l *writerLayout) tokens(b *format.Budget, r io.Reader, visit func(xml.Toke
 				token = t
 			}
 			switch name {
-			case "document", "body", "p", "r", "pPr", "rPr", "t", "b", "sectPr", "pgSz", "pgMar", "tab", "br":
+			case "document", "body", "p", "r", "pPr", "rPr", "t", "b", "i", "u", "color", "sectPr", "pgSz", "pgMar", "tab", "br":
 			case "spacing", "pStyle", "bidi", "jc", "type", "pgNumType", "formProt", "textDirection", "docGrid":
 			default:
 				return unsupported("unsupported Writer story markup")
@@ -446,16 +544,26 @@ func (l *writerLayout) tokens(b *format.Budget, r io.Reader, visit func(xml.Toke
 						return malformed("misplaced paragraph style")
 					}
 					style = a["val"]
-				case "pPr/spacing":
 					if err := l.selectStyle(b, style); err != nil {
 						return err
 					}
-					attr, err := simplePropertyAttributes(t)
+					if mixed {
+						t.Attr = []xml.Attr{{Name: xml.Name{Space: wordprocessingNS, Local: "val"}, Value: l.styleID()}}
+						token = t
+						skip = false
+					}
+				case "pPr/spacing":
+					if style == "" {
+						if err := l.selectStyle(b, style); err != nil {
+							return err
+						}
+					}
+					attr, err := propertyAttributes(t, strings.Contains(l.active["pPr/spacing"], ` w:before="`))
 					if err != nil {
 						return err
 					}
 					if attr != l.active["pPr/spacing"] {
-						return unsupported("direct spacing overrides Writer style")
+						skip = false
 					}
 				case "pPr/rPr":
 					if len(a) != 0 {
@@ -466,9 +574,7 @@ func (l *writerLayout) tokens(b *format.Budget, r io.Reader, visit func(xml.Toke
 						return unsupported("bidirectional paragraph")
 					}
 				case "pPr/jc":
-					if len(a) != 1 || a["val"] != "start" {
-						return unsupported("nondefault paragraph alignment")
-					}
+					skip = false
 				case "sectPr/type":
 					if len(a) != 1 || a["val"] != "nextPage" {
 						return unsupported("unsupported section break")
@@ -504,16 +610,17 @@ func (l *writerLayout) tokens(b *format.Budget, r io.Reader, visit func(xml.Toke
 			}
 			stack = append(stack, name)
 		case xml.EndElement:
-			if t.Name.Local == "p" {
+			if t.Name.Local == "p" && style == "" {
 				if err := l.selectStyle(b, style); err != nil {
 					return err
 				}
+				l.defaultOutput = l.styleID()
 			}
 			stack = stack[:len(stack)-1]
 		case xml.CharData:
 			if parent == "t" {
-				for _, c := range t {
-					if c < 32 || c > 126 {
+				for _, c := range string(t) {
+					if (c < 32 || c > 126) && !unicode.In(c, unicode.Latin, unicode.Cyrillic) && !strings.ContainsRune("«»–—‘’“”…№", c) {
 						return unsupported("script-specific Writer text layout")
 					}
 				}
@@ -581,11 +688,29 @@ func (f fontTable) selected(l *writerLayout) (string, error) {
 	if l == nil || l.active == nil {
 		return "", unsupported("unresolved font table")
 	}
+	var records strings.Builder
+	records.WriteString(`<w:fonts xmlns:w="` + wordprocessingNS + `">`)
+	seen := map[string]bool{}
+	for _, props := range l.layouts {
+		font := props["rPr/rFonts"]
+		if seen[font] {
+			continue
+		}
+		seen[font] = true
+		record, err := f.record(font)
+		if err != nil {
+			return "", err
+		}
+		records.WriteString(record)
+	}
+	return records.String() + "</w:fonts>", nil
+}
+func (f fontTable) record(font string) (string, error) {
 	for name, desc := range f {
 		if !knownFont(name) {
 			continue
 		}
-		if l.active["rPr/rFonts"] == ` w:ascii="`+name+`" w:hAnsi="`+name+`"` {
+		if font == ` w:ascii="`+name+`" w:hAnsi="`+name+`"` {
 			// Substitution hints can affect fallback on another system.
 			// Accept only the known descriptor for this font, so a chosen
 			// rendering cannot carry arbitrary descriptor variants.
@@ -604,7 +729,7 @@ func (f fontTable) selected(l *writerLayout) (string, error) {
 			if desc != canonical {
 				return "", unsupported("unrecognized active font substitution record")
 			}
-			return `<w:fonts xmlns:w="` + wordprocessingNS + `"><w:font w:name="` + name + `">` + canonical + `</w:font></w:fonts>`, nil
+			return `<w:font w:name="` + name + `">` + canonical + `</w:font>`, nil
 		}
 	}
 	return "", unsupported("missing active font record")

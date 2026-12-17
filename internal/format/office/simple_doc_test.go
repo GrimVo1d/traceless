@@ -249,7 +249,7 @@ func FuzzSimpleDocument(f *testing.F) {
 
 func TestNamedParagraphAlignment(t *testing.T) {
 	b := testBudget()
-	styles, err := parseStyles(b, strings.NewReader(`<w:styles xmlns:w="`+wordprocessingNS+`"><w:style w:type="paragraph" w:styleId="private"><w:pPr><w:jc w:val="center"/></w:pPr></w:style></w:styles>`))
+	styles, err := parseStyles(b, strings.NewReader(`<w:styles xmlns:w="`+wordprocessingNS+`"><w:style w:type="paragraph" w:styleId="private"><w:name w:val="private"/><w:pPr><w:jc w:val="center"/></w:pPr></w:style></w:styles>`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,8 +292,8 @@ func TestRectangularTable(t *testing.T) {
 }
 
 func TestInheritedStyle(t *testing.T) {
-	const base = `<w:style w:styleId="base" w:type="character"><w:rPr><w:b/></w:rPr></w:style>`
-	const child = `<w:style w:styleId="child" w:type="character"><w:basedOn w:val="base"/><w:rPr><w:i/></w:rPr></w:style>`
+	const base = `<w:style w:styleId="base" w:type="character"><w:name w:val="Base"/><w:rPr><w:b/></w:rPr></w:style>`
+	const child = `<w:style w:styleId="child" w:type="character"><w:name w:val="Derived"/><w:basedOn w:val="base"/><w:rPr><w:i/></w:rPr></w:style>`
 	wrap := func(s string) string { return `<w:styles xmlns:w="` + wordprocessingNS + `">` + s + "</w:styles>" }
 	styles, err := parseStyles(testBudget(), strings.NewReader(wrap(child+base)))
 	if err != nil {
@@ -303,7 +303,7 @@ func TestInheritedStyle(t *testing.T) {
 	if len(props) != 2 || props[0].Name.Local != "b" || props[1].Name.Local != "i" {
 		t.Fatalf("wrong effective properties: %v", props)
 	}
-	for _, bad := range []string{strings.Replace(child, `w:val="base"`, `w:val="child"`, 1), strings.Replace(child, "<w:i/>", "<w:b/>", 1)} {
+	for _, bad := range []string{strings.Replace(child, `<w:name w:val="Derived"/>`, "", 1), strings.Replace(child, "Derived", "Base", 1), strings.Replace(child, `w:val="base"`, `w:val="child"`, 1), strings.Replace(child, "<w:i/>", "<w:b/>", 1)} {
 		if _, err := parseStyles(testBudget(), strings.NewReader(wrap(bad+base))); err == nil {
 			t.Fatal("ambiguous inheritance accepted")
 		}

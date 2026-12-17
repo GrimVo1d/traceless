@@ -193,7 +193,7 @@ func inspectPresentation(b *format.Budget, p *capturedPackage, archive []format.
 				report.Add(format.Field{Name: label, Value: name}, false, 0)
 			}
 		}
-		if err := presentationXML(b, data, root, &report); err != nil {
+		if err := inspectOfficeXML(b, data, root, &report); err != nil {
 			return nil, err
 		}
 	}
@@ -214,7 +214,7 @@ func inspectPresentation(b *format.Budget, p *capturedPackage, archive []format.
 	return report.Result(), nil
 }
 
-func presentationXML(b *format.Budget, r io.Reader, root xml.Name, report *format.Report) error {
+func inspectOfficeXML(b *format.Budget, r io.Reader, root xml.Name, report *format.Report) error {
 	depth := 0
 	var label string
 	var value strings.Builder
@@ -228,7 +228,7 @@ func presentationXML(b *format.Budget, r io.Reader, root xml.Name, report *forma
 		case xml.StartElement:
 			depth++
 			if depth == 1 && t.Name != root {
-				return malformed("incorrect presentation XML root")
+				return malformed("incorrect Office XML root")
 			}
 			if properties {
 				for _, attr := range t.Attr {
@@ -265,11 +265,11 @@ func presentationXML(b *format.Budget, r io.Reader, root xml.Name, report *forma
 			}
 		case xml.Comment:
 			if properties {
-				return unsupported("XML comment in presentation properties")
+				return unsupported("XML comment in Office properties")
 			}
 		case xml.CharData:
 			if (properties && depth == 1 || custom && depth == 2) && len(bytes.TrimSpace(t)) != 0 {
-				return malformed("text outside presentation property value")
+				return malformed("text outside Office property value")
 			}
 			if label != "" && !report.Full() && !structured && !truncated && (!custom || depth == 3) {
 				n := min(len(t), maxPropertyText-value.Len())

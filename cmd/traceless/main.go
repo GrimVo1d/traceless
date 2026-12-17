@@ -18,7 +18,6 @@ import (
 
 	"traceless/internal/core"
 	"traceless/internal/format"
-	"traceless/internal/format/office"
 )
 
 const usage = `Usage:
@@ -125,10 +124,7 @@ func runInspect(ctx context.Context, args []string) int {
 
 func runStrip(ctx context.Context, args []string) int {
 	fs := newFlagSet("strip")
-	notes := fs.String("notes", "", "delete or keep PowerPoint speaker notes")
-	comments := fs.String("comments", "", "delete or keep comments")
-	revisions := fs.String("revisions", "", "accept or keep tracked changes")
-	hidden := fs.String("hidden", "", "delete or keep hidden text or slides")
+	choices := registerChoices(fs)
 	input := bufio.NewReader(os.Stdin)
 	out := fs.String("o", "", "output path (one input file only)")
 	inplace := fs.Bool("inplace", false, "replace the input files")
@@ -142,20 +138,7 @@ func runStrip(ctx context.Context, args []string) int {
 		return usageError(errors.New("-o needs exactly one input file"))
 	}
 
-	hiddenDecision, err := choiceFlag(*hidden, "hidden", "delete")
-	if err != nil {
-		return usageError(err)
-	}
-	revisionDecision, err := choiceFlag(*revisions, "revisions", "accept")
-	if err != nil {
-		return usageError(err)
-	}
-	noteDecision, err := choiceFlag(*notes, "notes", "delete")
-	if err != nil {
-		return usageError(err)
-	}
-	commentDecision, err := choiceFlag(*comments, "comments", "delete")
-	decisions := office.Handler{Notes: noteDecision, Hidden: hiddenDecision, Revisions: revisionDecision, Comments: commentDecision}
+	decisions, err := choices.decisions()
 	if err != nil {
 		return usageError(err)
 	}
@@ -214,28 +197,12 @@ func runStrip(ctx context.Context, args []string) int {
 
 func runVerify(ctx context.Context, args []string) int {
 	fs := newFlagSet("verify")
-	notes := fs.String("notes", "", "delete or keep PowerPoint speaker notes")
-	comments := fs.String("comments", "", "delete or keep comments")
-	revisions := fs.String("revisions", "", "accept or keep tracked changes")
-	hidden := fs.String("hidden", "", "delete or keep hidden text or slides")
+	choices := registerChoices(fs)
 	input := bufio.NewReader(os.Stdin)
 	if err := fs.Parse(args); err != nil || fs.NArg() == 0 {
 		return usageError(err)
 	}
-	hiddenDecision, err := choiceFlag(*hidden, "hidden", "delete")
-	if err != nil {
-		return usageError(err)
-	}
-	revisionDecision, err := choiceFlag(*revisions, "revisions", "accept")
-	if err != nil {
-		return usageError(err)
-	}
-	noteDecision, err := choiceFlag(*notes, "notes", "delete")
-	if err != nil {
-		return usageError(err)
-	}
-	commentDecision, err := choiceFlag(*comments, "comments", "delete")
-	decisions := office.Handler{Notes: noteDecision, Hidden: hiddenDecision, Revisions: revisionDecision, Comments: commentDecision}
+	decisions, err := choices.decisions()
 	if err != nil {
 		return usageError(err)
 	}

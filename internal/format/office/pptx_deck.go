@@ -142,7 +142,7 @@ func (d *deckBuilder) root() error {
 			return unsupported("unsupported package relationship")
 		}
 		if root.Local != "" {
-			if e := presentationXML(d.b, bytes.NewReader(d.p.parts[t].Bytes()), root, &format.Report{}); e != nil {
+			if e := inspectOfficeXML(d.b, bytes.NewReader(d.p.parts[t].Bytes()), root, &format.Report{}); e != nil {
 				return e
 			}
 		}
@@ -162,6 +162,48 @@ func (d *deckBuilder) presentation() error {
 		return e
 	}
 	defer release()
+	if err := d.presentationDefaults(n); err != nil {
+		return err
+	}
+	master, list := n.children[0], n.children[1]
+	if len(master.attrs) != 0 || !master.tags("p:sldMasterId") || len(list.attrs) != 0 || len(list.children) == 0 || len(list.children) > 256 {
+		return unsupported("invalid master or slide list")
+	}
+	m := master.children[0]
+	if !m.tags() || len(m.attrs) != 2 || m.attrs["id"] != "2147483648" {
+		return unsupported("unsupported master reference")
+	}
+
+	byID, selected, err := d.presentationRelationships(m.attrs["r:id"])
+	if err != nil {
+		return err
+	}
+	selected, err = d.rebuildSlides(list, byID, selected)
+	if err != nil {
+		return err
+	}
+	plan, e := planRelationships(d.b, deckMain, selected)
+	if e != nil {
+		return e
+	}
+	defer plan.Release()
+	for _, elem := range append(slices.Clone(list.children), m) {
+		id := plan.IDs[elem.attrs["r:id"]]
+		if id == "" {
+			return malformed("missing main relationship")
+		}
+		elem.attrs["r:id"] = id
+	}
+	if e := d.writePlan(deckMain, plan); e != nil {
+		return e
+	}
+	d.seen[src] = true
+	d.seen[relationshipPartName(src)] = true
+	d.types[deckMain] = pptMain
+	return storeDeckNode(d.b, d.out, deckMain, n)
+}
+
+func (d *deckBuilder) presentationDefaults(n *deckNode) error {
 	if n.tag != "p:presentation" || !n.tags("p:sldMasterIdLst", "p:sldIdLst", "p:sldSz", "p:notesSz", "p:defaultTextStyle") {
 		return unsupported("unsupported presentation settings")
 	}
@@ -208,37 +250,34 @@ func (d *deckBuilder) presentation() error {
 		sz.attrs["type"] = "screen16x9"
 	}
 	d.height = 6858000
-	master, list := n.children[0], n.children[1]
-	if len(master.attrs) != 0 || !master.tags("p:sldMasterId") || len(list.attrs) != 0 || len(list.children) == 0 || len(list.children) > 256 {
-		return unsupported("invalid master or slide list")
-	}
-	m := master.children[0]
-	if !m.tags() || len(m.attrs) != 2 || m.attrs["id"] != "2147483648" {
-		return unsupported("unsupported master reference")
-	}
+	return nil
+}
+
+func (d *deckBuilder) presentationRelationships(masterID string) (map[string]Relationship, []Relationship, error) {
+	src := d.p.main
 	byID := map[string]Relationship{}
 	var selected []Relationship
 	if d.p.rels[src] == nil {
-		return malformed("missing presentation relationships")
+		return nil, nil, malformed("missing presentation relationships")
 	}
 	for _, r := range d.p.rels[src].Items {
 		target, e := ResolveTarget(src, r.Target)
 		if e != nil {
-			return e
+			return nil, nil, e
 		}
 		r.Target = target
 		kind := strings.TrimPrefix(r.Type, officeRelationshipPrefix)
 		switch kind {
 		case "notesMaster":
 			if !d.notesMaster || target != "/ppt/notesMasters/notesMaster1.xml" {
-				return unsupported("unknown notes master")
+				return nil, nil, unsupported("unknown notes master")
 			}
 			if d.choices.Notes != Keep {
 				continue
 			}
 		case "commentAuthors":
 			if target != d.authorTarget {
-				return malformed("unknown comment author list")
+				return nil, nil, malformed("unknown comment author list")
 			}
 			if d.choices.Comments != Keep {
 				continue
@@ -248,48 +287,52 @@ func (d *deckBuilder) presentation() error {
 			byID[r.ID] = r
 			continue
 		case "slideMaster":
-			if target != "/ppt/slideMasters/slideMaster1.xml" || r.ID != m.attrs["r:id"] {
-				return unsupported("unexpected slide master")
+			if target != "/ppt/slideMasters/slideMaster1.xml" || r.ID != masterID {
+				return nil, nil, unsupported("unexpected slide master")
 			}
 		case "theme":
 			if target != "/ppt/theme/theme1.xml" {
-				return unsupported("unexpected theme")
+				return nil, nil, unsupported("unexpected theme")
 			}
 		case "tableStyles":
 			if target != "/ppt/tableStyles.xml" {
-				return unsupported("unexpected table styles")
+				return nil, nil, unsupported("unexpected table styles")
 			}
 		case "printerSettings", "presProps", "viewProps":
 			if !d.seen[target] {
-				return unsupported("unknown editing settings")
+				return nil, nil, unsupported("unknown editing settings")
 			}
 			continue
 		default:
-			return unsupported("unsupported presentation relationship")
+			return nil, nil, unsupported("unsupported presentation relationship")
 		}
 		selected = append(selected, r)
 	}
+	return byID, selected, nil
+}
+
+func (d *deckBuilder) rebuildSlides(list *deckNode, byID map[string]Relationship, selected []Relationship) ([]Relationship, error) {
 	usedIDs := map[int]bool{}
 	keptSlides := list.children[:0]
 	for _, slide := range list.children {
 		if slide.tag != "p:sldId" || len(slide.attrs) != 2 || !slide.tags() {
-			return malformed("invalid slide list entry")
+			return nil, malformed("invalid slide list entry")
 		}
 		original, e := pptNumber(slide.attrs["id"], 256, 2147483647)
 		if e != nil || usedIDs[original] {
-			return malformed("invalid or repeated slide ID")
+			return nil, malformed("invalid or repeated slide ID")
 		}
 		usedIDs[original] = true
 		r, ok := byID[slide.attrs["r:id"]]
 		if !ok || d.seen[r.Target] {
-			return malformed("duplicate or missing slide reference")
+			return nil, malformed("duplicate or missing slide reference")
 		}
 		delete(byID, r.ID)
 		i := len(keptSlides)
 		name := fmt.Sprintf("/ppt/slides/slide%d.xml", i+1)
 		drop, e := d.processSlide(r.Target, name)
 		if e != nil {
-			return e
+			return nil, e
 		}
 		if drop {
 			continue
@@ -301,38 +344,20 @@ func (d *deckBuilder) presentation() error {
 	}
 	list.children = keptSlides
 	if len(keptSlides) == 0 {
-		return unsupported("all slides would be deleted")
+		return nil, unsupported("all slides would be deleted")
 	}
 	if d.authorTarget != "" && d.commentCount == 0 || d.notesMaster && d.notesCount == 0 {
-		return unsupported("unused review parts")
+		return nil, unsupported("unused review parts")
 	}
 	if d.commentCount > 0 && d.choices.Comments == Keep {
 		if e := d.writeAuthors(); e != nil {
-			return e
+			return nil, e
 		}
 	}
 	if len(byID) > 0 {
-		return unsupported("unreferenced slides")
+		return nil, unsupported("unreferenced slides")
 	}
-	plan, e := planRelationships(d.b, deckMain, selected)
-	if e != nil {
-		return e
-	}
-	defer plan.Release()
-	for _, elem := range append(slices.Clone(list.children), m) {
-		id := plan.IDs[elem.attrs["r:id"]]
-		if id == "" {
-			return malformed("missing main relationship")
-		}
-		elem.attrs["r:id"] = id
-	}
-	if e := d.writePlan(deckMain, plan); e != nil {
-		return e
-	}
-	d.seen[src] = true
-	d.seen[relationshipPartName(src)] = true
-	d.types[deckMain] = pptMain
-	return storeDeckNode(d.b, d.out, deckMain, n)
+	return selected, nil
 }
 
 func (d *deckBuilder) processSlide(src, dst string) (bool, error) {

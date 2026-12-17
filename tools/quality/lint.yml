@@ -1,0 +1,51 @@
+version: "2"
+
+linters:
+  # standard: errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - bodyclose
+    - errname
+    - errorlint # wrap with %w, compare with errors.Is/As
+    - gocritic
+    - godot # comments are sentences
+    - gosec
+    - intrange
+    - misspell
+    - nilerr
+    - nolintlint
+    - revive
+    - unconvert
+    - unparam
+    - usestdlibvars
+  settings:
+    gosec:
+      excludes:
+        - G104 # unchecked errors: errcheck covers these
+    misspell:
+      locale: US
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    staticcheck:
+      checks:
+        - all
+        - -QF1001 # De Morgan rewrites don't always read better
+        - -ST1000 # package comments are only needed on some packages
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Tests feed broken input on purpose and ignore errors they don't check.
+      - path: _test\.go
+        linters: [errcheck, gosec]
+      - path: exiftest/
+        linters: [gosec]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes: [traceless]

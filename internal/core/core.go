@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -22,21 +21,14 @@ import (
 	"traceless/internal/format/zip"
 )
 
-// handlers lists every supported format, tried in order during detection.
-// Archives clean their entries with the same list, so it is set in init.
-var handlers []format.Handler
-
-func init() {
-	handlers = []format.Handler{
-		png.Handler{},
-		jpeg.Handler{},
-		office.Handler{},
-		zip.Handler{Formats: func() []format.Handler { return handlers }},
-	}
+func archiveHandler() zip.Handler {
+	return zip.Handler{Formats: func() []format.Handler {
+		return []format.Handler{png.Handler{}, jpeg.Handler{}, nestedArchive{}}
+	}}
 }
 
-func detectFile(b *format.Budget, br *bufio.Reader, file *os.File, size int64) (format.Handler, error) {
-	h, err := format.Detect(br, handlers)
+func detectFile(b *format.Budget, br *bufio.Reader, file io.ReaderAt, size int64) (format.Handler, error) {
+	h, err := format.Detect(br, []format.Handler{png.Handler{}, jpeg.Handler{}, office.Handler{}, archiveHandler()})
 	if _, generic := h.(zip.Handler); err != nil || !generic {
 		return h, err
 	}
@@ -88,11 +80,29 @@ func inspectFile(ctx context.Context, l format.Limits, path string, digest io.Wr
 	if err != nil {
 		return nil, nil, err
 	}
+	return inspectStream(b, h, br)
+}
+
+func inspectStream(b *format.Budget, h format.Handler, r io.Reader) (format.Handler, []format.Field, error) {
 	if _, ok := h.(office.Handler); ok {
-		return office.InspectOffice(b, br)
+		return office.InspectOffice(b, r)
 	}
-	fields, err := h.Inspect(b, br)
+	fields, err := h.Inspect(b, r)
 	return h, fields, err
+}
+
+func stripStream(b *format.Budget, h format.Handler, r io.Reader, w io.Writer) (format.Handler, error) {
+	if doc, ok := h.(office.Handler); ok {
+		return doc.StripOffice(b, r, w)
+	}
+	return h, h.Strip(b, r, w)
+}
+
+func verifyStream(b *format.Budget, h format.Handler, r io.Reader) (format.Handler, error) {
+	if doc, ok := h.(office.Handler); ok {
+		return doc.VerifyOffice(b, r)
+	}
+	return h, h.Verify(b, r)
 }
 
 // FileOptions applies explicit cleanup choices to a single top-level document.
@@ -143,11 +153,7 @@ func (o FileOptions) VerifyFile(ctx context.Context, l format.Limits, path strin
 		return nil, err
 	}
 	h = o.handler(h)
-	if doc, ok := h.(office.Handler); ok {
-		h, err = doc.VerifyOffice(b, br)
-	} else {
-		err = h.Verify(b, br)
-	}
+	h, err = verifyStream(b, h, br)
 	if err != nil {
 		return h, err
 	}
@@ -220,11 +226,7 @@ func (o FileOptions) stripFile(ctx context.Context, l format.Limits, src, dst st
 	// Strip and the check of its output share one budget, so the limits
 	// bound the whole call.
 	bw := bufio.NewWriter(b.Writer(ctxWriter{ctx, tmp}))
-	if doc, ok := h.(office.Handler); ok {
-		h, err = doc.StripOffice(b, br, bw)
-	} else {
-		err = h.Strip(b, br, bw)
-	}
+	h, err = stripStream(b, h, br, bw)
 	if err != nil {
 		return h, err
 	}
@@ -254,14 +256,15 @@ func (o FileOptions) stripFile(ctx context.Context, l format.Limits, src, dst st
 	}
 
 	if inPlace {
-		if o.fingerprint != nil {
-			current, err := os.Lstat(dst)
-			if err != nil {
-				return h, err
-			}
-			if !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
-				return h, errInputChanged
-			}
+		current, err := os.Lstat(dst)
+		if err != nil {
+			return h, err
+		}
+		if !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
+			return h, errInputChanged
+		}
+		if linkCount(current) > 1 {
+			return h, ErrHardLinked
 		}
 		if err := os.Rename(tmp.Name(), dst); err != nil {
 			return h, err
@@ -269,36 +272,17 @@ func (o FileOptions) stripFile(ctx context.Context, l format.Limits, src, dst st
 		keepTmp = true
 		return h, nil
 	}
-	renamed, err := publish(tmp.Name(), dst)
-	if renamed {
-		keepTmp = true
+	// A link creates the destination atomically or leaves it untouched.
+	// A check followed by rename cannot provide this guarantee on volumes
+	// without hard links. Refuse publication there and remove the temporary.
+	if err := link(tmp.Name(), dst); err != nil {
+		return h, fmt.Errorf("cannot publish without overwriting: %w", err)
 	}
-	return h, err
+	return h, nil
 }
 
 // link is os.Link, replaced in tests.
 var link = os.Link
-
-// publish moves tmp to dst without ever replacing an existing dst. A hard
-// link fails atomically if dst exists; the caller then removes tmp.
-// Filesystems without hard links (FAT, exFAT) fall back to check-then-rename,
-// which can lose a race, and report renamed so tmp is left alone.
-func publish(tmp, dst string) (renamed bool, err error) {
-	err = link(tmp, dst)
-	if errors.Is(err, fs.ErrExist) {
-		return false, fmt.Errorf("%s: %w", dst, fs.ErrExist)
-	}
-	if err == nil {
-		return false, nil
-	}
-	if _, statErr := os.Lstat(dst); statErr == nil {
-		return false, fmt.Errorf("%s: %w", dst, fs.ErrExist)
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		return false, err
-	}
-	return true, nil
-}
 
 // ctxReader fails reads once ctx is canceled.
 type ctxReader struct {

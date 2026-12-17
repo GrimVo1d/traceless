@@ -2,18 +2,38 @@
 
 ## Current implementation
 
-The working tree has a strict DOCX text subset. It validates the
-ZIP/OPC package, rebuilds document text and basic direct formatting, keeps
+DOCX inspection reports core properties such as creator, last editor and
+timestamps, extended properties and scalar custom properties. When the
+package graph is valid but cleanup cannot reproduce the layout, the first
+field identifies a partial inspection. This report covers property values,
+review markup, external hyperlinks, additional XML parts and metadata from
+supported embedded images. It does not certify that a document is clean.
+Malformed XML, invalid relationships, unknown package types and exceeded
+resource limits still cause errors.
+
+The stock python-docx template supports Normal, Title, Subtitle and
+Heading 1–9 paragraphs, Body Text, No Spacing, Quote, Strong and Emphasis,
+direct formatting and plain rectangular tables. The handler recognizes the exact default
+styles, theme, font table and settings, emits reduced styles and settings,
+and drops the stock preview, empty bibliography and editing history.
+Custom templates can require a partial inspection. The separate Writer
+path has its own restrictions below.
+
+The DOCX handler validates the ZIP/OPC package and document properties
+before writing output. It rebuilds text and basic direct formatting, keeps
 external hyperlinks after reporting them, rebuilds text-only headers and
 footers, and removes package properties and editing session IDs. It canonicalizes
 redundant text/run boundaries and refuses invisible format characters, tiny
 text, and low-contrast explicit colors. Strip, Inspect, Verify, fixtures, and
 fuzz tests exist for this subset.
 
-Named paragraph and character styles are flattened into direct properties.
-Inheritance works for disjoint supported properties. The handler refuses
-conflicting overrides in those styles. Plain
-rectangular tables can have explicit grid widths and text paragraphs per cell.
+For simple named styles, the handler flattens paragraph and character
+properties into direct formatting. Derived styles can override alignment,
+color, underline and size. Paragraph spacing inherits individual attributes.
+Direct formatting takes precedence. Cyclic references, missing or duplicate
+style names and overlapping inherited toggles prevent cleanup.
+
+Plain rectangular tables can have explicit grid widths and text per cell.
 Single-level decimal and bullet lists remap used numbering definitions and
 instances. Plain footnotes with a label and paragraphs are rebuilt in reference
 order. Custom separators, multilevel numbering and list overrides are refused.
@@ -33,21 +53,25 @@ paragraph-level revisions, moves, and hidden drawings. Top-level DOCX
 detection checks the ZIP directory for a late manifest. The package walker
 validates all ZIP entries before allowing output.
 
-For Writer exports with document defaults, the handler also resolves a
-uniform effective paragraph style for printable ASCII text. It emits document
-defaults for that layout and rebuilds the active Latin font record. Unused
-styles, style names, editing properties and unused script-specific attributes
-are omitted. Font substitution hints must match a supported record. The
-proofing language is removed when automatic hyphenation is inactive. This path refuses mixed effective layouts, non-ASCII text and
-unsupported font or document features.
+For Writer exports and compatible Word documents with explicit document
+defaults, the handler resolves paragraph styles, including the default
+paragraph style when declared. A uniform layout becomes document defaults.
+Mixed layouts use up to 64 distinct sets of effective properties with
+generated IDs in first-use order. The output contains only active font
+records with recognized substitution hints. Unsupported text shaping,
+conflicting font mappings and mixed hyphenation policies prevent cleanup.
 
-Run `sh tools/docxcheck/test.sh` from the repository root to check both Writer
-exports end to end. The script strips, verifies and strips again, then uses
-LibreOffice and Poppler inside Docker to compare the text and every rendered
-page at 144 DPI. The fixtures cover normal and preformatted paragraphs.
-Writer's alternate core-properties relationship and late manifest are supported.
-The settings handler removes zoom and unused tab stops and rebuilds supported
-hyphenation and compatibility settings.
+The handler drops editing IDs, proofing status, zoom, unused tab stops and
+inactive proofing locales. It keeps a settings part when one was present,
+even if all its values were removed. Its presence affects how Writer
+calculates paragraph spacing.
+
+Run `sh tools/docxcheck/test.sh` from the repository root. The script checks
+seven synthetic DOCX fixtures, including multi-page reports, mixed styles,
+inherited spacing, direct overrides and tables. It verifies each output and
+compares the bytes after a second cleanup. LibreOffice and Poppler in Docker
+compare extracted text and every page at 144 DPI. This checks layout in
+LibreOffice. Rendering in Microsoft Word needs separate validation.
 
 ## Scope
 

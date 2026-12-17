@@ -59,6 +59,7 @@ const HiddenField = "Hidden text"
 var ErrHiddenDecision = unsupported("hidden text requires a cleanup decision")
 
 type storyChoices struct {
+	template       bool
 	writer         *writerLayout
 	hasTab         bool
 	hasWord        bool
@@ -119,6 +120,9 @@ func inspectDocument(b *format.Budget, p *capturedPackage, archiveFields []forma
 	origins := make(map[string]string)
 	choices := storyChoices{hidden: Keep, revisions: Keep, comments: Keep}
 	out, err := prepareSimpleDOCX(b, p, origins, &choices)
+	if errors.Is(err, format.ErrUnsupported) {
+		return inspectWordPackage(b, p, archiveFields, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +136,9 @@ func inspectDocument(b *format.Budget, p *capturedPackage, archiveFields []forma
 	}
 	if choices.foundComments {
 		report.Add(format.Field{Name: CommentField, Value: "present"}, false, 0)
+	}
+	if err := inspectWordProperties(b, p, &report); err != nil {
+		return nil, err
 	}
 	for _, field := range archiveFields {
 		report.Add(field, false, 0)
@@ -147,7 +154,7 @@ func inspectDocument(b *format.Budget, p *capturedPackage, archiveFields []forma
 			report.Add(format.Field{Name: "Rebuilt DOCX part", Value: original}, false, 0)
 		}
 	}
-	for name := range p.parts {
+	for _, name := range sortedPartsBuffers(p.parts) {
 		if !keptOriginal[name] {
 			report.Add(format.Field{Name: "Removed DOCX part", Value: name}, false, 0)
 		}
@@ -177,6 +184,11 @@ func (h Handler) Strip(b *format.Budget, r io.Reader, w io.Writer) error {
 }
 
 func (h Handler) stripDocument(b *format.Budget, p *capturedPackage, w io.Writer) error {
+	// Library callers can strip without running Inspect first. Validate
+	// property parts even though none will appear in the output.
+	if err := inspectWordProperties(b, p, &format.Report{Unit: "parts"}); err != nil {
+		return err
+	}
 	out, err := prepareSimpleDOCX(b, p, nil, &storyChoices{hidden: h.Hidden, revisions: h.Revisions, comments: h.Comments})
 	if err != nil {
 		return err
@@ -291,496 +303,6 @@ func addOutputPart(b *format.Budget, out map[string]*format.Buffer, name string,
 	}
 	out[name] = part
 	return nil
-}
-
-func prepareSimpleDOCX(b *format.Budget, p *capturedPackage, origins map[string]string, choices *storyChoices) (_ map[string]*format.Buffer, err error) {
-	if p.main == "" || p.parts[p.main] == nil {
-		return nil, malformed("missing main document")
-	}
-	root := p.rels["/"]
-	if root == nil {
-		return nil, malformed("missing package relationships")
-	}
-	allowed := map[string]bool{canonicalTypes: true, canonicalRootRels: true, p.main: true}
-	for _, rel := range root.Items {
-		if rel.Type == officeDocumentRelationship {
-			continue
-		}
-		if rel.External || rel.Type != officeRelationshipPrefix+"extended-properties" &&
-			rel.Type != officeRelationshipPrefix+"custom-properties" &&
-			rel.Type != standardCoreProperties && rel.Type != writerCoreProperties {
-			return nil, unsupported("package relationship is not supported by the text DOCX handler")
-		}
-		target, e := ResolveTarget("/", rel.Target)
-		if e != nil {
-			return nil, e
-		}
-		allowed[target] = true // Property parts are removed, never copied.
-	}
-	docRelsName := relationshipPartName(p.main)
-	var commentSource, commentRelID, footSource, footRelID, listSource, listRelID string
-	defer func() {
-		if choices.footnotes != nil {
-			choices.footnotes.release()
-			choices.footnotes = nil
-		}
-		if choices.notes != nil {
-			choices.notes.release()
-			choices.notes = nil
-		}
-	}()
-	var settings *wordSettings
-	var settingsSource, settingsID string
-	var styleSource, styleID, fontSource, fontID, selectedFont string
-	var fonts fontTable
-	var styles map[string]*flatStyle
-	media := make(map[string]*format.Buffer)
-	defer releaseParts(media)
-	mediaNames := make(map[string]string)
-	docRels := p.rels[p.main]
-	if docRels != nil {
-		allowed[docRelsName] = true
-		for _, rel := range docRels.Items {
-			if rel.External && rel.Type == officeRelationshipPrefix+"hyperlink" {
-				continue
-			}
-			if !rel.External && rel.Type == officeRelationshipPrefix+"settings" {
-				target, e := ResolveTarget(p.main, rel.Target)
-				if e != nil {
-					return nil, e
-				}
-				data := p.parts[target]
-				if settings != nil || data == nil || data.Len() > 1<<20 {
-					return nil, unsupported("duplicate or oversized settings part")
-				}
-				settings, e = parseSettings(b, data.Bytes())
-				if e != nil {
-					return nil, e
-				}
-				allowed[target] = true
-				settingsSource, settingsID = target, rel.ID
-				continue
-			}
-			if !rel.External && rel.Type == officeRelationshipPrefix+"numbering" {
-				target, e := ResolveTarget(p.main, rel.Target)
-				if e != nil {
-					return nil, e
-				}
-				data := p.parts[target]
-				if listSource != "" || data == nil || data.Len() > 1<<20 {
-					return nil, unsupported("duplicate or oversized numbering part")
-				}
-				if e := b.Hold(1 << 20); e != nil {
-					return nil, e
-				}
-				defer b.Release(1 << 20)
-				choices.lists, e = parseNumbering(b, data.Bytes())
-				if e != nil {
-					return nil, e
-				}
-				allowed[target] = true
-				listSource, listRelID = target, rel.ID
-				continue
-			}
-			if !rel.External && (rel.Type == officeRelationshipPrefix+"comments" || rel.Type == officeRelationshipPrefix+"footnotes") {
-				isFootnote := rel.Type == officeRelationshipPrefix+"footnotes"
-				target, e := ResolveTarget(p.main, rel.Target)
-				if e != nil {
-					return nil, e
-				}
-				data := p.parts[target]
-				if (!isFootnote && commentSource != "") || (isFootnote && footSource != "") || data == nil || data.Len() > 1<<20 {
-					return nil, unsupported("duplicate or oversized comments part")
-				}
-				if e := b.Hold(512 << 10); e != nil {
-					return nil, e
-				}
-				defer b.Release(512 << 10)
-				kind := "comment"
-				if isFootnote {
-					kind = "footnote"
-				}
-				notes, e := parseNotes(b, data.Bytes(), kind)
-				if e != nil {
-					return nil, e
-				}
-				if isFootnote {
-					choices.footnotes = notes
-					footSource, footRelID = target, rel.ID
-					allowed[target] = true
-					continue
-				}
-				choices.notes = notes
-				choices.foundComments = len(notes.notes) > 0
-				if choices.foundComments && choices.comments != Keep && choices.comments != Remove {
-					return nil, ErrCommentDecision
-				}
-				allowed[target] = true
-				commentSource, commentRelID = target, rel.ID
-				continue
-			}
-			if !rel.External && rel.Type == officeRelationshipPrefix+"image" {
-				target, e := ResolveTarget(p.main, rel.Target)
-				if e != nil {
-					return nil, e
-				}
-				if mediaNames[target] != "" {
-					continue
-				}
-				name, data, e := rebuildImage(b, p.ct.TypeOf(target), p.parts[target])
-				if e != nil {
-					return nil, e
-				}
-				if media[name] == nil {
-					media[name] = data
-				} else {
-					data.Release()
-				}
-				allowed[target] = true
-				mediaNames[target] = name
-				continue
-			}
-			if !rel.External && rel.Type == officeRelationshipPrefix+"fontTable" {
-				target, e := ResolveTarget(p.main, rel.Target)
-				if e != nil {
-					return nil, e
-				}
-				data := p.parts[target]
-				if fonts != nil || data == nil || data.Len() > 1<<20 {
-					return nil, unsupported("duplicate or oversized font table")
-				}
-				const fontMemory = 4 << 20
-				if e := b.Hold(fontMemory); e != nil {
-					return nil, e
-				}
-				defer b.Release(fontMemory)
-				fonts, e = parseFonts(b, data.Bytes())
-				if e != nil {
-					return nil, e
-				}
-				fontSource, fontID = target, rel.ID
-				allowed[target] = true
-				continue
-			}
-			if !rel.External && rel.Type == officeRelationshipPrefix+"styles" {
-				target, e := ResolveTarget(p.main, rel.Target)
-				if e != nil {
-					return nil, e
-				}
-				data := p.parts[target]
-				if styleSource != "" || data == nil || data.Len() > 1<<20 {
-					return nil, unsupported("duplicate or oversized styles part")
-				}
-				const styleMemory = 4 << 20
-				if e := b.Hold(styleMemory); e != nil {
-					return nil, e
-				}
-				defer b.Release(styleMemory)
-				styleSource, styleID = target, rel.ID
-				styles, e = parseStyles(b, bytes.NewReader(data.Bytes()))
-				if errors.Is(e, format.ErrUnsupported) {
-					choices.writer, e = parseWriterLayout(b, data.Bytes())
-				}
-				if e != nil {
-					return nil, e
-				}
-				allowed[target] = true
-				continue
-			}
-			if rel.External || rel.Type != officeRelationshipPrefix+"header" && rel.Type != officeRelationshipPrefix+"footer" {
-				return nil, unsupported("document relationship is not supported by the text DOCX handler")
-			}
-			target, e := ResolveTarget(p.main, rel.Target)
-			if e != nil {
-				return nil, e
-			}
-			allowed[target] = true
-		}
-	}
-	for part := range p.parts {
-		if !allowed[part] {
-			return nil, unsupported("DOCX part is not supported by the text handler")
-		}
-	}
-	var firstPlan *relationshipPlan
-	if docRels != nil {
-		firstPlan, err = planRelationships(b, p.main, docRels.Items)
-		if err != nil {
-			return nil, err
-		}
-		defer firstPlan.Release()
-	}
-	usedMemory := int64(0)
-	if docRels != nil {
-		usedMemory = int64(64 * len(docRels.Items))
-	}
-	if err = b.Hold(usedMemory); err != nil {
-		return nil, err
-	}
-	defer b.Release(usedMemory)
-	used := make(map[string]bool)
-	if choices.writer != nil {
-		choices.writer.autoHyphenation = settings != nil && settings.hyphenation != ""
-	}
-	if err = rewriteStyledStory(b, bytes.NewReader(p.parts[p.main].Bytes()), io.Discard, "document", firstPlan,
-		func(id string) { used[id] = true }, styles, choices); err != nil {
-		return nil, err
-	}
-	if choices.notes != nil {
-		if err := choices.notes.write(b, io.Discard); err != nil {
-			return nil, err
-		}
-		if choices.comments == Keep && choices.foundComments {
-			used[firstPlan.IDs[commentRelID]] = true
-		}
-	}
-	if choices.footnotes != nil {
-		if len(choices.footnotes.notes) != len(choices.footnotes.seen) {
-			return nil, unsupported("unreferenced footnotes")
-		}
-		if len(choices.footnotes.seen) > 0 {
-			used[firstPlan.IDs[footRelID]] = true
-		}
-	}
-	if choices.lists != nil && len(choices.lists.order) > 0 {
-		used[firstPlan.IDs[listRelID]] = true
-	}
-	if settings != nil {
-		hasList := choices.lists != nil && len(choices.lists.order) > 0
-		choices.hasWord = choices.hasWord || choices.footnotes != nil && choices.footnotes.hasWord || choices.notes != nil && choices.comments == Keep && choices.notes.hasWord
-		// Header and footer text uses the same settings as body text. Look
-		// only at stories actually selected by the document's references.
-		for _, rel := range firstPlan.Items {
-			if (settings.tabStop == "" || choices.hasTab || hasList) && (settings.hyphenation == "" || choices.hasWord) {
-				break
-			}
-			if !used[rel.ID] {
-				continue
-			}
-			var root string
-			switch rel.Type {
-			case officeRelationshipPrefix + "header":
-				root = "hdr"
-			case officeRelationshipPrefix + "footer":
-				root = "ftr"
-			default:
-				continue
-			}
-			if err := rewriteStyledStory(b, bytes.NewReader(p.parts[rel.Target].Bytes()), io.Discard, root, nil, nil, styles, choices); err != nil {
-				return nil, err
-			}
-		}
-		if !choices.hasTab && !hasList {
-			settings.tabStop = ""
-		}
-		if !choices.hasWord || choices.writer != nil && !choices.writer.usesHyphenation {
-			settings.hyphenation = ""
-		}
-		if *settings != (wordSettings{}) {
-			used[firstPlan.IDs[settingsID]] = true
-		}
-	}
-	if choices.writer != nil {
-		if choices.writer.active == nil {
-			return nil, unsupported("empty Writer document")
-		}
-		used[firstPlan.IDs[styleID]] = true
-	}
-	if fonts != nil {
-		selectedFont, err = fonts.selected(choices.writer)
-		if err != nil {
-			return nil, err
-		}
-		used[firstPlan.IDs[fontID]] = true
-	}
-	var selected []Relationship
-	var headerSource, footerSource string
-	if docRels != nil {
-		for _, rel := range docRels.Items {
-			if used[firstPlan.IDs[rel.ID]] {
-				if !rel.External {
-					target, e := ResolveTarget(p.main, rel.Target)
-					if e != nil {
-						return nil, e
-					}
-					switch rel.Type {
-					case officeRelationshipPrefix + "styles":
-						rel.Target = canonicalStyles
-					case officeRelationshipPrefix + "fontTable":
-						rel.Target = canonicalFonts
-					case officeRelationshipPrefix + "settings":
-						rel.Target = canonicalSettings
-					case officeRelationshipPrefix + "numbering":
-						rel.Target = canonicalNumbering
-					case officeRelationshipPrefix + "footnotes":
-						rel.Target = canonicalFootnotes
-					case officeRelationshipPrefix + "comments":
-						rel.Target = canonicalComments
-					case officeRelationshipPrefix + "image":
-						rel.Target = mediaNames[target]
-					case officeRelationshipPrefix + "header":
-						headerSource = target
-						rel.Target = canonicalHeader
-					case officeRelationshipPrefix + "footer":
-						footerSource = target
-						rel.Target = canonicalFooter
-					}
-				}
-				selected = append(selected, rel)
-			}
-		}
-	}
-	var finalPlan *relationshipPlan
-	if len(selected) > 0 {
-		finalPlan, err = planRelationships(b, canonicalDocument, selected)
-		if err != nil {
-			return nil, err
-		}
-		defer finalPlan.Release()
-	}
-	out := make(map[string]*format.Buffer, 4)
-	defer func() {
-		if err != nil {
-			releaseParts(out)
-		}
-	}()
-	ct := &ContentTypes{Defaults: map[string]string{"rels": relationshipsContentType}, Overrides: map[string]string{canonicalDocument: wordDocumentContentType}}
-	kept := map[string]bool{canonicalTypes: true, canonicalRootRels: true, canonicalDocument: true}
-	if headerSource != "" {
-		ct.Overrides[canonicalHeader] = docxRelationshipTypes[officeRelationshipPrefix+"header"]
-		kept[canonicalHeader] = true
-	}
-	if footerSource != "" {
-		ct.Overrides[canonicalFooter] = docxRelationshipTypes[officeRelationshipPrefix+"footer"]
-		kept[canonicalFooter] = true
-	}
-	if choices.writer != nil {
-		ct.Overrides[canonicalStyles] = docxRelationshipTypes[officeRelationshipPrefix+"styles"]
-		kept[canonicalStyles] = true
-		if origins != nil {
-			origins[canonicalStyles] = styleSource
-		}
-		if err := addOutputPart(b, out, canonicalStyles, choices.writer.write); err != nil {
-			return nil, err
-		}
-	}
-	if selectedFont != "" {
-		ct.Overrides[canonicalFonts] = docxRelationshipTypes[officeRelationshipPrefix+"fontTable"]
-		kept[canonicalFonts] = true
-		if origins != nil {
-			origins[canonicalFonts] = fontSource
-		}
-		if err := addOutputPart(b, out, canonicalFonts, func(w io.Writer) error { return writeString(w, selectedFont) }); err != nil {
-			return nil, err
-		}
-	}
-	if settings != nil && *settings != (wordSettings{}) {
-		ct.Overrides[canonicalSettings] = docxRelationshipTypes[officeRelationshipPrefix+"settings"]
-		kept[canonicalSettings] = true
-		if origins != nil {
-			origins[canonicalSettings] = settingsSource
-		}
-		if err := addOutputPart(b, out, canonicalSettings, settings.write); err != nil {
-			return nil, err
-		}
-	}
-	if choices.lists != nil && len(choices.lists.order) > 0 {
-		ct.Overrides[canonicalNumbering] = docxRelationshipTypes[officeRelationshipPrefix+"numbering"]
-		kept[canonicalNumbering] = true
-		if origins != nil {
-			origins[canonicalNumbering] = listSource
-		}
-		if err := addOutputPart(b, out, canonicalNumbering, choices.lists.write); err != nil {
-			return nil, err
-		}
-	}
-	if choices.footnotes != nil && len(choices.footnotes.seen) > 0 {
-		ct.Overrides[canonicalFootnotes] = docxRelationshipTypes[officeRelationshipPrefix+"footnotes"]
-		kept[canonicalFootnotes] = true
-		if origins != nil {
-			origins[canonicalFootnotes] = footSource
-		}
-		if err := addOutputPart(b, out, canonicalFootnotes, func(w io.Writer) error { return choices.footnotes.write(b, w) }); err != nil {
-			return nil, err
-		}
-	}
-	if choices.comments == Keep && choices.foundComments {
-		ct.Overrides[canonicalComments] = docxRelationshipTypes[officeRelationshipPrefix+"comments"]
-		kept[canonicalComments] = true
-		if origins != nil {
-			origins[canonicalComments] = commentSource
-		}
-		if err := addOutputPart(b, out, canonicalComments, func(w io.Writer) error { return choices.notes.write(b, w) }); err != nil {
-			return nil, err
-		}
-	}
-	for _, rel := range selected {
-		if rel.Type != officeRelationshipPrefix+"image" || kept[rel.Target] {
-			continue
-		}
-		original, e := ResolveTarget(p.main, firstPlan.ByID[rel.ID].Target)
-		if e != nil {
-			return nil, e
-		}
-		name := rel.Target
-		out[name] = media[name]
-		delete(media, name)
-		if origins != nil {
-			origins[name] = original
-		}
-		ct.Overrides[name] = p.ct.TypeOf(original)
-		kept[name] = true
-	}
-	if finalPlan != nil {
-		kept[relationshipPartName(canonicalDocument)] = true
-	}
-	if err = addOutputPart(b, out, canonicalTypes, func(w io.Writer) error { return writeContentTypes(w, ct, kept) }); err != nil {
-		return nil, err
-	}
-	if err = addOutputPart(b, out, canonicalRootRels, func(w io.Writer) error {
-		return writeRelationships(w, "/", &Relationships{Items: []Relationship{{ID: "rId1", Type: officeDocumentRelationship, Target: canonicalDocument}}})
-	}); err != nil {
-		return nil, err
-	}
-	if err = addOutputPart(b, out, canonicalDocument, func(w io.Writer) error {
-		return rewriteStyledStory(b, bytes.NewReader(p.parts[p.main].Bytes()), w, "document", finalPlan, nil, styles, choices)
-	}); err != nil {
-		return nil, err
-	}
-	if headerSource != "" {
-		if err = addOutputPart(b, out, canonicalHeader, func(w io.Writer) error {
-			return rewriteStyledStory(b, bytes.NewReader(p.parts[headerSource].Bytes()), w, "hdr", nil, nil, styles, choices)
-		}); err != nil {
-			return nil, err
-		}
-	}
-	if footerSource != "" {
-		if err = addOutputPart(b, out, canonicalFooter, func(w io.Writer) error {
-			return rewriteStyledStory(b, bytes.NewReader(p.parts[footerSource].Bytes()), w, "ftr", nil, nil, styles, choices)
-		}); err != nil {
-			return nil, err
-		}
-	}
-	if finalPlan != nil {
-		if err = addOutputPart(b, out, relationshipPartName(canonicalDocument), finalPlan.Write); err != nil {
-			return nil, err
-		}
-	}
-	if origins != nil {
-		origins[canonicalTypes] = canonicalTypes
-		origins[canonicalRootRels] = canonicalRootRels
-		origins[canonicalDocument] = p.main
-		if finalPlan != nil {
-			origins[relationshipPartName(canonicalDocument)] = docRelsName
-		}
-		if headerSource != "" {
-			origins[canonicalHeader] = headerSource
-		}
-		if footerSource != "" {
-			origins[canonicalFooter] = footerSource
-		}
-	}
-	return out, nil
 }
 
 // rebuildImage derives the part name from cleaned bytes so filenames and

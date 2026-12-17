@@ -28,7 +28,14 @@ func parseSettings(b *format.Budget, data []byte) (*wordSettings, error) {
 		switch t := token.(type) {
 		case xml.StartElement:
 			parent, name := simpleParent(stack), t.Name.Local
-			if t.Name.Space != wordprocessingNS || seen[name] {
+			if parent == "" {
+				var err error
+				t, err = withoutEditorHints(t)
+				if err != nil {
+					return err
+				}
+			}
+			if t.Name.Space != wordprocessingNS || seen[name] && name != "rsid" {
 				return unsupported("unknown or repeated Word setting")
 			}
 			a, err := styleAttrs(t)
@@ -36,9 +43,19 @@ func parseSettings(b *format.Budget, data []byte) (*wordSettings, error) {
 				return err
 			}
 			switch {
-			case parent == "" && name == "settings", parent == "settings" && name == "compat":
+			case parent == "" && name == "settings", parent == "settings" && (name == "compat" || name == "rsids"):
 				if len(a) != 0 {
 					return unsupported("unexpected settings attributes")
+				}
+			case parent == "rsids" && (name == "rsid" || name == "rsidRoot"):
+				if _, err := strconv.ParseUint(a["val"], 16, 32); err != nil || len(a) != 1 || len(a["val"]) != 8 {
+					return malformed("invalid editing session ID")
+				}
+			case parent == "settings" && name == "proofState":
+				for k, v := range a {
+					if (k != "spelling" && k != "grammar") || (v != "clean" && v != "dirty") {
+						return unsupported("unknown proofing status")
+					}
 				}
 			case parent == "settings" && name == "zoom":
 				value, err := strconv.ParseUint(a["percent"], 10, 16)

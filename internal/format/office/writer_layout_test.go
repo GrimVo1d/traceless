@@ -10,7 +10,7 @@ import (
 )
 
 func TestWriterLayoutRoundTrip(t *testing.T) {
-	for _, name := range []string{"writer-text", "writer-preformatted"} {
+	for _, name := range []string{"writer-text", "writer-preformatted", "writer-mixed", "word-default"} {
 		t.Run(name, func(t *testing.T) {
 			src, err := os.ReadFile("testdata/" + name + ".docx")
 			if err != nil {
@@ -52,7 +52,7 @@ func TestWriterLayoutRoundTrip(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, removed := range []string{"PreformattedText", "TextBody", "Heading", "zh-CN", "hi-IN", "Times New Roman", "private-author", "LibreOffice/"} {
+				for _, removed := range []string{"PreformattedText", "TextBody", "Heading", "zh-CN", "hi-IN", "Times New Roman", "PrivateMemo", "Client Only", "ABCDEF12", "PrivateClient", "Private Client", "private-author", "LibreOffice/"} {
 					if bytes.Contains(data, []byte(removed)) {
 						t.Fatalf("%s retained %q", f.Name, removed)
 					}
@@ -72,7 +72,7 @@ func TestWriterRejectsUnsupportedStory(t *testing.T) {
 		{"Hello", "東京"},
 		{"Hello", "Hello</w:t><w:drawing/><w:t>"},
 		{`w:val="Normal"`, `w:val="absent"`},
-		{"</w:p>", "</w:p><w:p><w:pPr><w:pStyle w:val=\"Heading\"/></w:pPr></w:p>"},
+		{"</w:p>", "</w:p><w:p><w:pPr><w:pStyle w:val=\"MissingHeading\"/></w:pPr></w:p>"},
 		{`mc:Ignorable="w14 wp14 w15"`, `mc:Ignorable="w"`},
 	} {
 		var parts []struct{ name, data string }
@@ -124,5 +124,19 @@ func TestWriterDropsInactiveLanguageAndRefusesFontVariants(t *testing.T) {
 	table[name] = strings.Replace(table[name], "roman", "swiss", 1)
 	if _, err := table.selected(&layout); err == nil {
 		t.Fatal("accepted noncanonical substitution hints")
+	}
+}
+
+func TestResolvedSpacingZero(t *testing.T) {
+	defaults := map[string]string{"rPr/rFonts": ` w:ascii="Calibri" w:hAnsi="Calibri"`, "rPr/sz": ` w:val="22"`, "spacing/w:before": ` w:before="120"`}
+	l := writerLayout{defaults: defaults, styles: map[string]*writerStyle{
+		"reset":   {props: map[string]string{"spacing/w:before": ` w:before="0"`}},
+		"inherit": {props: map[string]string{}},
+	}}
+	if err := l.selectStyle(testBudget(), "reset"); err != nil || l.active["pPr/spacing"] != "" {
+		t.Fatalf("zero failed to reset spacing: %v %v", err, l.active)
+	}
+	if err := l.selectStyle(testBudget(), "inherit"); err != nil || l.active["pPr/spacing"] != ` w:before="120"` {
+		t.Fatalf("lost spacing: %v %v", err, l.active)
 	}
 }

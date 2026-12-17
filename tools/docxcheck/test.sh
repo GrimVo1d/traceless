@@ -6,7 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 go build -o "$work/traceless" ./cmd/traceless
 docker build -q -t traceless-docxcheck tools/docxcheck
-for fixture in writer-text writer-preformatted; do
+for fixture in writer-text writer-preformatted writer-mixed word-report word-mixed word-default word-inherited; do
     original="$PWD/internal/format/office/testdata/$fixture.docx"
     clean="$work/$fixture.clean.docx"
     again="$work/$fixture.again.docx"

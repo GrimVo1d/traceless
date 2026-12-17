@@ -104,11 +104,13 @@ go build -o traceless ./cmd/traceless
 | `traceless verify FILE...` | check that files are clean |
 
 traceless never overwrites an existing file unless you pass `-inplace`.
+Publishing a separate copy requires hard links on the destination volume.
+If the volume lacks support, choose an output path on another volume with `-o`.
 
-For supported DOCX files, the CLI asks about comments, tracked changes and
-hidden text when it finds them. For noninteractive runs, pass the applicable
+For supported Office files, the CLI asks about comments, tracked changes,
+hidden text, hidden slides and speaker notes when it finds them. For noninteractive runs, pass the applicable
 flags to both `strip` and `verify`: `-comments delete|keep`,
-`-revisions accept|keep` and `-hidden delete|keep`. Keeping optional content
+`-notes delete|keep`, `-revisions accept|keep` and `-hidden delete|keep`. Keeping optional content
 produces a `.partial` file and verification reports what was kept.
 
 `verify` is strict: it passes only files that are exactly what `strip`
@@ -126,7 +128,7 @@ tag, so rotated photos still display upright.
 | PNG | ✅ supported |
 | JPEG | ✅ baseline, extended and progressive |
 | ZIP | ✅ archives of files traceless cleans, nested archives too |
-| DOCX | Partial support for text, simple tables and lists, inline PNG/JPEG images and annotations. See [DOCX scope](docs/office.md). |
+| DOCX | Inspect reports document properties and flags partial results when cleanup is unavailable. Cleanup supports selected Word templates and Writer exports, mixed and inherited styles, simple tables and lists, inline PNG/JPEG images and annotations. See [DOCX scope](docs/office.md). |
 | PPTX | Local `inspect` reports core and custom properties, extended properties, classic comment and notes parts, external hyperlinks and findings in supported PNG/JPEG media. `strip` and `verify` rebuild supported Office-template decks with titles, text, lists, tables, pictures and hyperlinks. Speaker notes, classic comments and hidden slides have per-file choices. See [PPTX scope](docs/office.md#pptx-slide-decks). |
 | Other Office documents, PDF, MP4 / HEIC, audio | 🗺️ planned |
 
@@ -141,6 +143,10 @@ tag, so rotated photos still display upright.
   use encryption, ZIP64 or names that are unsafe on Windows or macOS.
   Entry dates, permissions (except the execute bit), comments and macOS
   and Windows system files are removed.
+- Office entries in ZIP archives use the same inspection and cleanup rules.
+  A document that requires a decision must be processed separately.
+  Probing a nested ZIP with a late Office manifest can require buffering
+  the entire entry within the shared memory limit.
 - JPEG image data is re-encoded losslessly with the standard Huffman tables:
   the pixels stay identical, but files that used optimized tables grow by
   about 5-10%. Progressive JPEGs come out as baseline ones.
@@ -156,8 +162,16 @@ tag, so rotated photos still display upright.
 
 ```sh
 go test ./...
+go test ./internal/core -run '^$' -bench BenchmarkCleanup -benchmem
+sh tools/quality/check.sh
 go test ./internal/format/png -run '^$' -fuzz FuzzHandler -fuzztime 60s
 ```
+
+The local quality check runs vet, race tests, benchmarks, lint and DOCX
+render comparisons. Docker is required for lint and rendering. The initial
+tool builds can download dependencies. The checks run locally without
+uploading documents. Benchmarks measure detection, cleanup and verification
+in memory on repository fixtures.
 
 Pure Go: the standard library plus golang.org/x/text, for Unicode
 normalization of ZIP entry names.

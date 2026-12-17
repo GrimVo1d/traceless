@@ -85,3 +85,46 @@ func TestInspectJSON(t *testing.T) {
 		t.Errorf("broken result = %+v", r)
 	}
 }
+
+func TestInspectStableOfficeJSON(t *testing.T) {
+	paths := []string{"../../internal/format/office/testdata/word-report.docx", "../../internal/format/office/testdata/office-deck.pptx"}
+	var first string
+	for range 8 {
+		results, code := inspectAll(t.Context(), paths)
+		if code != exitOK {
+			t.Fatal(results)
+		}
+		data, err := json.Marshal(results)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first != "" && first != string(data) {
+			t.Fatal("inspection order changed")
+		}
+		first = string(data)
+	}
+}
+
+func TestCommandExitCodes(t *testing.T) {
+	const doc = "../../internal/format/office/testdata/word-report.docx"
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"inspect", doc}, exitOK},
+		{[]string{"inspect", "-json", doc, missing}, exitFail},
+		{[]string{"verify", doc}, exitFail},
+		{[]string{"strip", "-notes", "ask", doc}, exitUsage},
+		{[]string{"verify", "-notes", "ask", doc}, exitUsage},
+		{[]string{"strip", "-o", missing, "-inplace", doc}, exitUsage},
+		{[]string{"strip", "-o", missing, doc, doc}, exitUsage},
+		{[]string{"inspect"}, exitUsage},
+		{[]string{"verify"}, exitUsage},
+		{[]string{"unknown"}, exitUsage},
+	} {
+		if got := run(tc.args); got != tc.want {
+			t.Errorf("%v: exit %d, want %d", tc.args, got, tc.want)
+		}
+	}
+}

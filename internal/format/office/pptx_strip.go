@@ -102,7 +102,7 @@ func checkTextPackage(p, ref *capturedPackage) error {
 			root = xml.Name{Space: propsBase + "custom-properties", Local: "Properties"}
 		}
 		if !properties[target] {
-			if err := presentationXML(p.budget, bytes.NewReader(p.parts[target].Bytes()), root, &format.Report{}); err != nil {
+			if err := inspectOfficeXML(p.budget, bytes.NewReader(p.parts[target].Bytes()), root, &format.Report{}); err != nil {
 				return err
 			}
 		}

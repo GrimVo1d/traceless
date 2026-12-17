@@ -17,6 +17,14 @@ const (
 // docxRelationshipTypes is deliberately narrower than OOXML. A relationship
 // whose role is not understood must not make its target look safely handled.
 var docxRelationshipTypes = map[string]string{
+	thumbRel:                                    "image/*",
+	officeRelationshipPrefix + "customXml":      "application/xml",
+	officeRelationshipPrefix + "customXmlProps": "application/vnd.openxmlformats-officedocument.customXmlProperties+xml",
+	"http://schemas.microsoft.com/office/2007/relationships/stylesWithEffects":     "application/vnd.ms-word.stylesWithEffects+xml",
+	"http://schemas.microsoft.com/office/2011/relationships/commentsExtended":      "application/vnd.ms-word.commentsExtended+xml",
+	"http://schemas.microsoft.com/office/2011/relationships/people":                "application/vnd.ms-word.people+xml",
+	"http://schemas.microsoft.com/office/2016/09/relationships/commentsIds":        "application/vnd.ms-word.commentsIds+xml",
+	"http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible": "application/vnd.ms-word.commentsExtensible+xml",
 	officeDocumentRelationship:                       wordDocumentContentType,
 	officeRelationshipPrefix + "styles":              "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
 	officeRelationshipPrefix + "numbering":           "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",

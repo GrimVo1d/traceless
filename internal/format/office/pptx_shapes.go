@@ -134,151 +134,170 @@ func (s *deckSlide) body(n, w *deckNode) error {
 	}
 	var height int64
 	for _, p := range n.children[2:] {
-		if p.tag != "a:p" || len(p.attrs) != 0 {
-			return unsupported("unsupported text paragraph")
+		h, err := s.paragraphHeight(p, n.children[0].attrs["wrap"] == "none")
+		if err != nil {
+			return err
 		}
-		runs := p.children
-		indent := 0
-		if len(runs) > 0 && runs[0].tag == "a:pPr" {
-			pr := runs[0]
-			if !pr.tags() {
-				return unsupported("unsupported list properties")
-			}
-			level, e := soleNumber(pr, "lvl", 0, 4)
-			if e != nil {
-				return e
-			}
-			if level > 0 && !s.listBody {
-				return unsupported("list level outside a content placeholder")
-			}
-			indent = level * 457200
-			runs = runs[1:]
-			if level == 0 {
-				p.children = runs
-			}
-		}
-		if len(runs) == 0 {
-			return unsupported("empty paragraph")
-		}
-		var joined strings.Builder
-		kept := p.children[:len(p.children)-len(runs)]
-		var prev *deckNode
-		var width int64
-		maxSize := 0
-		for _, r := range runs {
-			if r.tag != "a:r" || len(r.attrs) != 0 || !(r.tags("a:t") || r.tags("a:rPr", "a:t")) {
-				return unsupported("unsupported text run")
-			}
-			t := r.children[len(r.children)-1]
-			if len(t.attrs) != 0 || len(t.children) != 0 || t.text == "" {
-				return unsupported("invalid slide text")
-			}
-			for _, ch := range t.text {
-				if !(ch == ' ' || unicode.IsLetter(ch) && unicode.In(ch, unicode.Latin, unicode.Cyrillic) || ch >= '0' && ch <= '9' || unicode.IsPunct(ch) || ch < 127 && unicode.IsSymbol(ch)) || unicode.In(ch, unicode.Other_Default_Ignorable_Code_Point) {
-					return unsupported("unsupported slide text character")
-				}
-			}
-			size := s.font
-			if len(r.children) == 2 {
-				pr := r.children[0]
-				for k, v := range pr.attrs {
-					if n.children[0].attrs["wrap"] != "none" {
-						return unsupported("explicit formatting with inherited layout style")
-					}
-					switch k {
-					case "b", "i":
-						if v != "1" {
-							return unsupported("unsupported run emphasis")
-						}
-					case "sz":
-						n, e := pptNumber(v, 1200, 5400)
-						if e != nil {
-							return e
-						}
-						if n == s.font {
-							delete(pr.attrs, k)
-						} else {
-							pr.attrs[k] = strconv.Itoa(n)
-						}
-						size = n
-					default:
-						return unsupported("unsupported text style")
-					}
-				}
-				if len(pr.children) != 0 {
-					if !pr.tags("a:hlinkClick") {
-						return unsupported("unsupported run property")
-					}
-					if e := s.ref(pr.children[0], "r:id", "hyperlink"); e != nil {
-						return e
-					}
-				}
-				if len(pr.attrs) == 0 && len(pr.children) == 0 {
-					r.children = r.children[1:]
-				}
-			}
-			if strings.TrimSpace(t.text) == "" && len(r.children) > 1 {
-				return unsupported("formatting on blank text")
-			}
-			for _, c := range t.text {
-				// Narrow Latin glyphs occupy at most two thirds of an em in the fixed Office fonts.
-				switch {
-				case strings.ContainsRune(" iljft.,:;!", c):
-					width += int64(size * 85)
-				case c >= 'a' && c <= 'z' && c != 'm' && c != 'w':
-					width += int64(size * 108)
-				default:
-					width += int64(size * 127)
-				}
-			}
-
-			maxSize = max(maxSize, size)
-			joined.WriteString(t.text)
-			if prev != nil && len(prev.children) == len(r.children) && (len(r.children) == 1 || prev.children[0].same(r.children[0])) {
-				prior := prev.children[len(prev.children)-1]
-				// Join groups once below to avoid quadratic repeated text concatenation.
-				prior.children = append(prior.children, &deckNode{text: t.text})
-			} else {
-				kept = append(kept, r)
-				prev = r
-			}
-		}
-		str := joined.String()
-		if str != strings.TrimSpace(str) || strings.Contains(str, "  ") {
-			return unsupported("redundant slide whitespace")
-		}
-		for _, r := range kept {
-			if r.tag != "a:r" {
-				continue
-			}
-			t := r.children[len(r.children)-1]
-			if len(t.children) > 0 {
-				var joined strings.Builder
-				joined.WriteString(t.text)
-				for _, more := range t.children {
-					joined.WriteString(more.text)
-				}
-				t.text = joined.String()
-				t.children = nil
-			}
-		}
-		p.children = kept
-		available := int64(s.rect.w - indent - 182880)
-		if available < minPictureExtent {
-			return unsupported("text column too narrow")
-		}
-		// Text in a fixed-size box must fit. Wrap-none text boxes get a single
-		// line; placeholder paragraphs may wrap within the inherited geometry.
-		if n.children[0].attrs["wrap"] == "none" && width > available {
-			return unsupported("text exceeds the shape width")
-		}
-		lines := max(1, (width+available-1)/available)
-		height += lines * int64(maxSize*160)
+		height += h
 	}
 	if height+91440 > int64(s.rect.h) {
 		return unsupported("text exceeds the shape height")
 	}
 	return nil
+}
+
+func (s *deckSlide) paragraphHeight(p *deckNode, noWrap bool) (int64, error) {
+	if p.tag != "a:p" || len(p.attrs) != 0 {
+		return 0, unsupported("unsupported text paragraph")
+	}
+	runs := p.children
+	indent := 0
+	if len(runs) > 0 && runs[0].tag == "a:pPr" {
+		pr := runs[0]
+		if !pr.tags() {
+			return 0, unsupported("unsupported list properties")
+		}
+		level, e := soleNumber(pr, "lvl", 0, 4)
+		if e != nil {
+			return 0, e
+		}
+		if level > 0 && !s.listBody {
+			return 0, unsupported("list level outside a content placeholder")
+		}
+		indent = level * 457200
+		runs = runs[1:]
+		if level == 0 {
+			p.children = runs
+		}
+	}
+	if len(runs) == 0 {
+		return 0, unsupported("empty paragraph")
+	}
+	var joined strings.Builder
+	kept := p.children[:len(p.children)-len(runs)]
+	var prev *deckNode
+	var width int64
+	maxSize := 0
+	for _, r := range runs {
+
+		t, size, err := s.textRun(r, noWrap)
+		if err != nil {
+			return 0, err
+		}
+		for _, c := range t.text {
+			// Narrow Latin glyphs occupy at most two thirds of an em in the fixed Office fonts.
+			switch {
+			case strings.ContainsRune(" iljft.,:;!", c):
+				width += int64(size * 85)
+			case c >= 'a' && c <= 'z' && c != 'm' && c != 'w':
+				width += int64(size * 108)
+			default:
+				width += int64(size * 127)
+			}
+		}
+
+		maxSize = max(maxSize, size)
+		joined.WriteString(t.text)
+		if prev != nil && len(prev.children) == len(r.children) && (len(r.children) == 1 || prev.children[0].same(r.children[0])) {
+			prior := prev.children[len(prev.children)-1]
+			// Join groups once below to avoid quadratic repeated text concatenation.
+			prior.children = append(prior.children, &deckNode{text: t.text})
+		} else {
+			kept = append(kept, r)
+			prev = r
+		}
+	}
+	str := joined.String()
+	if str != strings.TrimSpace(str) || strings.Contains(str, "  ") {
+		return 0, unsupported("redundant slide whitespace")
+	}
+	for _, r := range kept {
+		if r.tag != "a:r" {
+			continue
+		}
+		t := r.children[len(r.children)-1]
+		if len(t.children) > 0 {
+			var joined strings.Builder
+			joined.WriteString(t.text)
+			for _, more := range t.children {
+				joined.WriteString(more.text)
+			}
+			t.text = joined.String()
+			t.children = nil
+		}
+	}
+	p.children = kept
+	available := int64(s.rect.w - indent - 182880)
+	if available < minPictureExtent {
+		return 0, unsupported("text column too narrow")
+	}
+	// Text in a fixed-size box must fit. Wrap-none text boxes get a single
+	// line; placeholder paragraphs may wrap within the inherited geometry.
+	if noWrap && width > available {
+		return 0, unsupported("text exceeds the shape width")
+	}
+	lines := max(1, (width+available-1)/available)
+
+	return lines * int64(maxSize*160), nil
+}
+
+func (s *deckSlide) textRun(r *deckNode, noWrap bool) (*deckNode, int, error) {
+	if r.tag != "a:r" || len(r.attrs) != 0 || !(r.tags("a:t") || r.tags("a:rPr", "a:t")) {
+		return nil, 0, unsupported("unsupported text run")
+	}
+	t := r.children[len(r.children)-1]
+	if len(t.attrs) != 0 || len(t.children) != 0 || t.text == "" {
+		return nil, 0, unsupported("invalid slide text")
+	}
+	for _, ch := range t.text {
+		if !(ch == ' ' || unicode.IsLetter(ch) && unicode.In(ch, unicode.Latin, unicode.Cyrillic) || ch >= '0' && ch <= '9' || unicode.IsPunct(ch) || ch < 127 && unicode.IsSymbol(ch)) || unicode.In(ch, unicode.Other_Default_Ignorable_Code_Point) {
+			return nil, 0, unsupported("unsupported slide text character")
+		}
+	}
+	size := s.font
+	if len(r.children) == 2 {
+		pr := r.children[0]
+		for k, v := range pr.attrs {
+			if !noWrap {
+				return nil, 0, unsupported("explicit formatting with inherited layout style")
+			}
+			switch k {
+			case "b", "i":
+				if v != "1" {
+					return nil, 0, unsupported("unsupported run emphasis")
+				}
+			case "sz":
+				n, e := pptNumber(v, 1200, 5400)
+				if e != nil {
+					return nil, 0, e
+				}
+				if n == s.font {
+					delete(pr.attrs, k)
+				} else {
+					pr.attrs[k] = strconv.Itoa(n)
+				}
+				size = n
+			default:
+				return nil, 0, unsupported("unsupported text style")
+			}
+		}
+		if len(pr.children) != 0 {
+			if !pr.tags("a:hlinkClick") {
+				return nil, 0, unsupported("unsupported run property")
+			}
+			if e := s.ref(pr.children[0], "r:id", "hyperlink"); e != nil {
+				return nil, 0, e
+			}
+		}
+		if len(pr.attrs) == 0 && len(pr.children) == 0 {
+			r.children = r.children[1:]
+		}
+	}
+	if strings.TrimSpace(t.text) == "" && len(r.children) > 1 {
+		return nil, 0, unsupported("formatting on blank text")
+	}
+
+	return t, size, nil
 }
 
 func (s *deckSlide) table(n, w *deckNode) error {

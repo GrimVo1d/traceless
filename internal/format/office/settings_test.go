@@ -65,7 +65,7 @@ func TestWriterExportPackage(t *testing.T) {
 func TestWriterCorePropertiesRemoved(t *testing.T) {
 	types := strings.Replace(typesXML, "</Types>", `<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`, 1)
 	rels := strings.Replace(rootRelsXML, "</Relationships>", `<Relationship Id="props" Type="`+writerCoreProperties+`" Target="docProps/core.xml"/></Relationships>`, 1)
-	input := packageZIPParts(t, []struct{ name, data string }{{"word/document.xml", documentXML}, {"[Content_Types].xml", types}, {"_rels/.rels", rels}, {"docProps/core.xml", "<properties>private</properties>"}, {"word/_rels/document.xml.rels", documentRelsXML}})
+	input := packageZIPParts(t, []struct{ name, data string }{{"word/document.xml", documentXML}, {"[Content_Types].xml", types}, {"_rels/.rels", rels}, {"docProps/core.xml", `<cp:coreProperties xmlns:cp="` + coreNS + `"><cp:lastModifiedBy>private</cp:lastModifiedBy></cp:coreProperties>`}, {"word/_rels/document.xml.rels", documentRelsXML}})
 	var clean, expected bytes.Buffer
 	if err := (Handler{}).Strip(testBudget(), bytes.NewReader(input), &clean); err != nil {
 		t.Fatal(err)

@@ -19,13 +19,13 @@ func TestPresentationPropertyValues(t *testing.T) {
 		{`<title>` + strings.Repeat("Ё", maxPropertyText) + `</title>`, strings.Repeat("Ё", maxPropertyText/2) + "…"},
 	} {
 		r := format.Report{}
-		err := presentationXML(testBudget(), strings.NewReader(`<coreProperties xmlns="`+coreNS+`">`+tc.content+`</coreProperties>`), root, &r)
+		err := inspectOfficeXML(testBudget(), strings.NewReader(`<coreProperties xmlns="`+coreNS+`">`+tc.content+`</coreProperties>`), root, &r)
 		if err != nil || len(r.Result()) != 1 || r.Result()[0].Value != tc.want {
 			t.Fatalf("unexpected report %v, error %v", r.Result(), err)
 		}
 	}
 	for _, data := range []string{"<bad/>", `<coreProperties xmlns="` + coreNS + `">private</coreProperties>`, `<coreProperties xmlns="` + coreNS + `"><!--private--></coreProperties>`, `<coreProperties xmlns="` + coreNS + `"><creator><x/></creator></coreProperties>`, `<coreProperties xmlns="` + coreNS + `"/><second/>`} {
-		if err := presentationXML(testBudget(), strings.NewReader(data), root, &format.Report{}); err == nil {
+		if err := inspectOfficeXML(testBudget(), strings.NewReader(data), root, &format.Report{}); err == nil {
 			t.Error("accepted malformed properties")
 		}
 	}
@@ -35,7 +35,7 @@ func TestPresentationReportsPropertyAttributes(t *testing.T) {
 	root := xml.Name{Space: coreNS, Local: "coreProperties"}
 	data := `<coreProperties xmlns="` + coreNS + `"><title secret="sample">Visible</title></coreProperties>`
 	r := format.Report{}
-	if err := presentationXML(testBudget(), strings.NewReader(data), root, &r); err != nil {
+	if err := inspectOfficeXML(testBudget(), strings.NewReader(data), root, &r); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(r.Result(), format.Field{Name: "Property attribute: secret", Value: "sample"}) {

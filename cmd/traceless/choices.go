@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -107,4 +108,35 @@ func promptChoice(input *bufio.Reader, output io.Writer, path, question string) 
 			return office.Keep, nil
 		}
 	}
+}
+
+type choiceFlags struct{ notes, comments, revisions, hidden *string }
+
+func registerChoices(fs *flag.FlagSet) choiceFlags {
+	notes := fs.String("notes", "", "delete or keep PowerPoint speaker notes")
+	comments := fs.String("comments", "", "delete or keep comments")
+	revisions := fs.String("revisions", "", "accept or keep tracked changes")
+	hidden := fs.String("hidden", "", "delete or keep hidden text or slides")
+	return choiceFlags{notes, comments, revisions, hidden}
+}
+
+func (f choiceFlags) decisions() (office.Handler, error) {
+	var h office.Handler
+	for _, item := range []struct {
+		value        *string
+		name, action string
+		target       *office.Decision
+	}{
+		{f.notes, "notes", "delete", &h.Notes},
+		{f.comments, "comments", "delete", &h.Comments},
+		{f.revisions, "revisions", "accept", &h.Revisions},
+		{f.hidden, "hidden", "delete", &h.Hidden},
+	} {
+		d, err := choiceFlag(*item.value, item.name, item.action)
+		if err != nil {
+			return office.Handler{}, err
+		}
+		*item.target = d
+	}
+	return h, nil
 }

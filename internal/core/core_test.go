@@ -229,22 +229,32 @@ func TestStripInPlaceRefusesHardLinks(t *testing.T) {
 	}
 }
 
-// On filesystems without hard links, publish falls back to a rename that
-// still refuses to replace an existing file.
 func TestPublishWithoutHardLinks(t *testing.T) {
 	link = func(string, string) error { return errors.ErrUnsupported }
 	t.Cleanup(func() { link = os.Link })
-
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "clean.png")
-	if _, err := StripFile(context.Background(), format.DefaultLimits, fixture, dst); err != nil {
-		t.Fatal(err)
+	if _, err := StripFile(context.Background(), format.DefaultLimits, fixture, dst); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("unexpected publication result: %v", err)
 	}
-	if _, err := VerifyFile(context.Background(), format.DefaultLimits, dst); err != nil {
-		t.Errorf("VerifyFile: %v", err)
+	assertOnly(t, dir)
+}
+
+func TestConcurrentDestinationPreserved(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "clean.png")
+	link = func(src, path string) error {
+		if err := os.WriteFile(path, []byte("other writer"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return os.Link(src, path)
 	}
+	t.Cleanup(func() { link = os.Link })
 	if _, err := StripFile(context.Background(), format.DefaultLimits, fixture, dst); !errors.Is(err, fs.ErrExist) {
-		t.Errorf("second StripFile = %v, want ErrExist", err)
+		t.Fatalf("publish: %v", err)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "other writer" {
+		t.Fatalf("destination: %q %v", got, err)
 	}
 	assertOnly(t, dir, "clean.png")
 }
@@ -388,5 +398,72 @@ func TestInspectPresentation(t *testing.T) {
 	}
 	if _, err := VerifyFile(t.Context(), format.DefaultLimits, input); !errors.Is(err, format.ErrUnsupported) {
 		t.Fatalf("verify: %v", err)
+	}
+}
+
+func TestNestedOffice(t *testing.T) {
+	for _, name := range []string{"office-deck.pptx", "word-report.docx", "writer-text.docx", "review.docx"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			src, dst := filepath.Join(dir, "input.zip"), filepath.Join(dir, "out.zip")
+			data, err := os.ReadFile("../format/office/testdata/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			archive := stdzip.NewWriter(&buf)
+			entry, err := archive.Create("no-extension")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = entry.Write(data); err != nil {
+				t.Fatal(err)
+			}
+			if err = archive.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(src, buf.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, l := context.Background(), format.DefaultLimits
+			if _, fields, e := InspectFile(ctx, l, src); e != nil || len(fields) == 0 {
+				t.Fatalf("inspect: %v %v", fields, e)
+			}
+			_, err = StripFile(ctx, l, src, dst)
+			if name == "review.docx" {
+				if !errors.Is(err, format.ErrUnsupported) {
+					t.Fatalf("missing choice accepted: %v", err)
+				}
+				assertOnly(t, dir, "input.zip")
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = VerifyFile(ctx, l, dst); err != nil {
+				t.Fatal(err)
+			}
+			_, fields, e := InspectFile(ctx, l, dst)
+			var want []format.Field
+			if name == "office-deck.pptx" {
+				want = []format.Field{{Name: "no-extension: External hyperlink", Value: "https://example.org/"}}
+			}
+			if e != nil || !slices.Equal(fields, want) {
+				t.Fatalf("clean: %v %v", fields, e)
+			}
+		})
+	}
+}
+
+func TestNestedProbeReleasesBudget(t *testing.T) {
+	limits := format.DefaultLimits
+	limits.Memory = 1024
+	b := format.NewBudget(t.Context(), limits)
+	data, err := os.ReadFile("../format/office/testdata/writer-text.docx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = (nestedArchive{}).Inspect(b, bytes.NewReader(data)); !errors.Is(err, format.ErrLimit) || b.Held() != 0 {
+		t.Fatalf("probe returned %v with %d bytes held", err, b.Held())
 	}
 }

@@ -36,10 +36,18 @@ func parseStyles(b *format.Budget, r io.Reader) (map[string]*flatStyle, error) {
 	var style *flatStyle
 	order := 0
 	nameSeen := false
+	names := map[string]bool{}
 	err := wordTokens(b, r, func(token xml.Token) error {
 		switch t := token.(type) {
 		case xml.StartElement:
 			name := t.Name.Local
+			if len(stack) == 0 {
+				var err error
+				t, err = withoutEditorHints(t)
+				if err != nil {
+					return err
+				}
+			}
 			a, err := styleAttrs(t)
 			if err != nil {
 				return err
@@ -71,6 +79,10 @@ func parseStyles(b *format.Budget, r io.Reader) (map[string]*flatStyle, error) {
 				order = 0
 			case "style":
 				if name == "name" && !nameSeen && order == 0 && len(a) == 1 && a["val"] != "" {
+					if names[a["val"]] {
+						return unsupported("duplicate style name")
+					}
+					names[a["val"]] = true
 					nameSeen = true
 					break
 				}
@@ -87,7 +99,7 @@ func parseStyles(b *format.Budget, r io.Reader) (map[string]*flatStyle, error) {
 				if style.group == "rPr" {
 					next = runPropertyOrder(name)
 				}
-				if next == 0 || next+1 <= order {
+				if name == "rStyle" || name == "pStyle" || name == "numPr" || next == 0 || next+1 <= order {
 					return unsupported("unknown or reordered style property")
 				}
 				order = next + 1
@@ -106,6 +118,11 @@ func parseStyles(b *format.Budget, r io.Reader) (map[string]*flatStyle, error) {
 			}
 			stack = append(stack, name)
 		case xml.EndElement:
+			// Writer ignores unnamed styles, so flattening them would apply
+			// formatting that was not visible in the original.
+			if t.Name.Local == "style" && !nameSeen {
+				return unsupported("unnamed Word style")
+			}
 			stack = stack[:len(stack)-1]
 		case xml.CharData:
 			return onlyWhitespace(t)
@@ -123,9 +140,8 @@ func parseStyles(b *format.Budget, r io.Reader) (map[string]*flatStyle, error) {
 	return styles, nil
 }
 
-// resolveStyles combines disjoint properties within one style type. Repeated
-// properties need property-specific override or toggle rules and fail closed.
-// The parser bounds the graph to 256 nodes and five supported properties.
+// resolveStyles flattens at most 256 definitions. Scalars replace the
+// inherited value, while spacing inherits individual attributes.
 func resolveStyles(b *format.Budget, styles map[string]*flatStyle) error {
 	active := make(map[*flatStyle]bool)
 	var resolve func(*flatStyle) error
@@ -149,11 +165,19 @@ func resolveStyles(b *format.Budget, styles map[string]*flatStyle) error {
 		if s.group == "pPr" {
 			order = paragraphPropertyOrder
 		}
+	inherited:
 		for _, prop := range parent.props {
-			for _, own := range s.props {
-				if own.Name == prop.Name {
-					return unsupported("overlapping inherited style properties")
+			for i, own := range s.props {
+				if own.Name != prop.Name {
+					continue
 				}
+				switch prop.Name.Local {
+				case "b", "i", "vanish":
+					return unsupported("overlapping inherited style toggles")
+				case "spacing":
+					s.props[i] = mergeSpacing(prop, own)
+				}
+				continue inherited
 			}
 			s.props = append(s.props, prop)
 		}
@@ -169,12 +193,28 @@ func resolveStyles(b *format.Budget, styles map[string]*flatStyle) error {
 	return nil
 }
 
-// expandStyleTokens substitutes only references appearing first inside the
-// matching property group. The story parser then validates the combined
-// property order and refuses conflicting direct overrides.
+func mergeSpacing(base, own xml.StartElement) xml.StartElement {
+	own = own.Copy()
+	for _, a := range base.Attr {
+		if a.Name.Space != wordprocessingNS {
+			continue
+		}
+		if !slices.ContainsFunc(own.Attr, func(v xml.Attr) bool { return v.Name == a.Name }) {
+			own.Attr = append(own.Attr, a)
+		}
+	}
+	return own
+}
+
+// expandStyleTokens merges the sorted inherited properties with the direct
+// properties as they arrive. The story validator still sees every direct
+// property, including duplicates and invalid or out-of-order markup.
 func expandStyleTokens(b *format.Budget, r io.Reader, styles map[string]*flatStyle, visit func(xml.Token) error) error {
 	var parent string
 	var reference xml.Name
+	var pending []xml.StartElement
+	var group string
+	order := paragraphPropertyOrder
 	return wordTokens(b, r, func(token xml.Token) error {
 		if reference.Local != "" {
 			if end, ok := token.(xml.EndElement); !ok || end.Name != reference {
@@ -183,7 +223,39 @@ func expandStyleTokens(b *format.Budget, r io.Reader, styles map[string]*flatSty
 			reference = xml.Name{}
 			return nil
 		}
+		if len(pending) > 0 {
+			t, start := token.(xml.StartElement)
+			end, closing := token.(xml.EndElement)
+			if start && t.Name.Space == wordprocessingNS && order(t.Name.Local) > 0 || closing && end.Name.Local == group {
+				for len(pending) > 0 {
+					prop := pending[0]
+					if start && order(prop.Name.Local) > order(t.Name.Local) {
+						break
+					}
+					pending = pending[1:]
+					if start && prop.Name == t.Name {
+						if t.Name.Local == "spacing" {
+							token = mergeSpacing(prop, t)
+						}
+						break
+					}
+					if err := visit(prop); err != nil {
+						return err
+					}
+					if err := visit(prop.End()); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		if t, ok := token.(xml.StartElement); ok {
+			if t.Name.Local == "document" || t.Name.Local == "hdr" || t.Name.Local == "ftr" {
+				var err error
+				token, err = withoutEditorHints(t)
+				if err != nil {
+					return err
+				}
+			}
 			if t.Name.Space == wordprocessingNS && (t.Name.Local == "pStyle" || t.Name.Local == "rStyle") {
 				a, err := styleAttrs(t)
 				if err != nil {
@@ -196,13 +268,11 @@ func expandStyleTokens(b *format.Budget, r io.Reader, styles map[string]*flatSty
 				if err := b.Work(int64(1 + len(s.props))); err != nil {
 					return err
 				}
-				for _, prop := range s.props {
-					if err := visit(prop); err != nil {
-						return err
-					}
-					if err := visit(prop.End()); err != nil {
-						return err
-					}
+				pending = s.props
+				group = s.group
+				order = paragraphPropertyOrder
+				if group == "rPr" {
+					order = runPropertyOrder
 				}
 				reference = t.Name
 				parent = ""
