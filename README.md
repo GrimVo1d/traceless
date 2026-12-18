@@ -1,6 +1,6 @@
 <div align="center">
 
-# traceless
+# ![traceless · Go · CLI · Offline · Privacy · MIT](docs/traceless.svg)
 
 **See what your files reveal about you, then make them forget it.**
 
@@ -175,3 +175,7 @@ in memory on repository fixtures.
 
 Pure Go: the standard library plus golang.org/x/text, for Unicode
 normalization of ZIP entry names.
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="210" viewBox="0 0 1040 210" role="img" aria-labelledby="title">
+  <title id="title">traceless · Go · CLI · Offline · Privacy · MIT</title>
+  <defs>
+    <linearGradient id="graphite" x2="1" y2=".45">
+      <stop stop-color="#131419"/>
+      <stop offset="1" stop-color="#22212b"/>
+    </linearGradient>
+    <radialGradient id="halo" cx=".76" cy=".5" r=".36" gradientTransform="translate(0 -1) scale(1 3)">
+      <stop stop-color="#8153ef" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#8153ef" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="690" y1="45" x2="844" y2="150">
+      <stop stop-color="#e0d5ff"/>
+      <stop offset=".55" stop-color="#b498ff"/>
+      <stop offset="1" stop-color="#9668ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="1040" height="210" rx="22" fill="url(#graphite)"/>
+  <rect width="1040" height="210" rx="22" fill="url(#halo)"/>
+  <g font-family="Inter, Helvetica, Arial, sans-serif">
+    <text x="45" y="100" font-size="82" font-weight="700" letter-spacing="-3" fill="#f8f7ff">trace<tspan fill="#b499ff">less</tspan></text>
+    <g fill="#302d40" stroke="#49415e">
+      <rect x="49" y="131" width="75" height="38" rx="9"/>
+      <rect x="136" y="131" width="77" height="38" rx="9"/>
+      <rect x="225" y="131" width="110" height="38" rx="9"/>
+      <rect x="347" y="131" width="116" height="38" rx="9"/>
+      <rect x="475" y="131" width="80" height="38" rx="9"/>
+    </g>
+    <g font-size="22" font-weight="600" fill="#e6dfff" text-anchor="middle">
+      <text x="86.5" y="158">Go</text>
+      <text x="174.5" y="158">CLI</text>
+      <text x="280" y="158">Offline</text>
+      <text x="405" y="158">Privacy</text>
+      <text x="515" y="158">MIT</text>
+    </g>
+  </g>
+  <g fill="none" stroke="url(#ink)" stroke-width="5.5" stroke-linecap="round">
+    <path d="M716 42C744 20 786 18 815 41"/>
+    <path d="M686 99C689 64 721 34 760 34C790 34 810 48 821 63"/>
+    <path d="M684 119C697 109 691 90 707 70C732 38 781 34 809 65"/>
+    <path d="M687 133C710 117 698 94 718 73C742 47 789 48 807 82"/>
+    <path d="M694 142C722 120 708 101 725 81C748 54 795 63 800 102"/>
+    <path d="M702 150C723 134 723 117 726 102"/>
+    <path d="M733 88C749 66 788 74 789 105C790 122 786 139 780 153"/>
+    <path d="M711 158C734 138 733 122 737 104C742 78 780 81 779 108C778 135 770 158 759 175"/>
+    <path d="M722 163C737 149 745 130 747 110C748 94 769 94 768 109C767 137 757 158 745 178"/>
+    <path d="M732 171C745 155 756 132 758 109"/>
+    <path d="M800 117Q798 137 791 151M809 101Q811 117 806 132M775 166L771 175"/>
+  </g>
+  <g fill="#b69aff">
+    <path d="M826 39h7v7h-7zM817 74h8v8h-8zM810 88h6v6h-6zM819 110h8v8h-8zM801 143h7v7h-7zM785 163h6v6h-6z"/>
+    <path opacity=".84" d="M850 53h8v8h-8zM836 67h6v6h-6zM831 90h9v9h-9zM853 104h6v6h-6zM825 128h7v7h-7zM817 159h6v6h-6z"/>
+    <path opacity=".65" d="M872 36h5v5h-5zM866 77h9v9h-9zM887 96h6v6h-6zM855 124h9v9h-9zM840 150h6v6h-6zM878 165h5v5h-5z"/>
+    <path opacity=".44" d="M904 58h7v7h-7zM918 84h5v5h-5zM903 115h8v8h-8zM885 139h5v5h-5zM925 153h6v6h-6z"/>
+    <path opacity=".26" d="M946 48h4v4h-4zM962 74h6v6h-6zM946 103h7v7h-7zM975 120h4v4h-4zM952 142h4v4h-4z"/>
+  </g>
+</svg>
