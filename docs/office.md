@@ -13,7 +13,8 @@ resource limits still cause errors.
 
 The stock python-docx template supports Normal, Title, Subtitle and
 Heading 1–9 paragraphs, Body Text, No Spacing, Quote, Strong and Emphasis,
-direct formatting and plain rectangular tables. The handler recognizes the exact default
+List Number and List Bullet styles 1–3, Header and Footer styles,
+direct formatting, Table Normal and Table Grid. The handler recognizes the exact default
 styles, theme, font table and settings, emits reduced styles and settings,
 and drops the stock preview, empty bibliography and editing history.
 Custom templates can require a partial inspection. The separate Writer
@@ -21,8 +22,9 @@ path has its own restrictions below.
 
 The DOCX handler validates the ZIP/OPC package and document properties
 before writing output. It rebuilds text and basic direct formatting, keeps
-external hyperlinks after reporting them, rebuilds text-only headers and
-footers, and removes package properties and editing session IDs. It canonicalizes
+external hyperlinks after reporting them, rebuilds headers and footers
+with text and page counters, and removes package properties and editing
+session IDs. It canonicalizes
 redundant text/run boundaries and refuses invisible format characters, tiny
 text, and low-contrast explicit colors. Strip, Inspect, Verify, fixtures, and
 fuzz tests exist for this subset.
@@ -33,12 +35,46 @@ color, underline and size. Paragraph spacing inherits individual attributes.
 Direct formatting takes precedence. Cyclic references, missing or duplicate
 style names and overlapping inherited toggles prevent cleanup.
 
-Plain rectangular tables can have explicit grid widths and text per cell.
-Single-level decimal and bullet lists remap used numbering definitions and
-instances. Plain footnotes with a label and paragraphs are rebuilt in reference
-order. Custom separators, multilevel numbering and list overrides are refused.
+Tables can combine horizontal grid spans and vertical merges. Cell widths
+must agree with the grid. Each continuation must match the span above and
+contain one empty paragraph. A document can nest tables up to eight levels
+including the outer table. A cell must end with a paragraph. Table and cell
+borders support single, double, dotted and dashed lines. Light solid fills
+are supported. Explicit text colors must retain a contrast ratio of at
+least 4.5 against the cell background.
 
-Inline rectangular PNG and JPEG pictures in the main story are rebuilt and
+Explicit lists support up to nine contiguous levels with decimal, letter,
+Roman or bullet markers. The handler remaps IDs, retains the levels needed
+by referenced counters, and rejects custom labels and overrides. The fixed
+template uses its own reduced style and numbering definitions.
+
+Paragraph section breaks can select different default headers and footers.
+The handler renames up to 64 referenced page parts in first-use order.
+First-page and even-page variants remain unsupported.
+
+Static tables of contents can link to non-overlapping bookmarks in the body.
+The handler assigns neutral names to up to 512 targets and refuses dangling
+links. It does not evaluate or refresh dynamic TOC fields.
+
+Inline Office Math supports visible unformatted text, fractions, superscripts
+and subscripts. Hidden arguments, custom math properties and unsupported
+operators prevent cleanup.
+
+In default headers and footers, simple fields and a fixed sequence of
+unformatted field runs can display `PAGE` and `NUMPAGES`. The handler replaces
+numeric caches with 1. Readers that never recalculate fields may display
+that placeholder. Other field commands are refused.
+
+Footnotes with a label and paragraphs are rebuilt in reference order.
+Footnotes and comments can use bold, italics, underline, color and size
+within the same limits as body text. Custom footnote separators are refused.
+
+The body can contain inline rectangular pictures and floating pictures
+aligned left, center or right in the column with square or top-and-bottom
+wrapping. The anchor requires zero vertical offset and explicit page
+dimensions and margins. The picture and its wrap distances must fit the
+printable area. Arbitrary offsets and behind-text anchors are refused.
+PNG and JPEG pictures are rebuilt and
 verified by the corresponding image handler. Cleaned bytes determine each
 media part name. Picture names, source filenames, titles and descriptions
 are removed. Crops, transforms other than the supported unscaled rectangle,
@@ -46,10 +82,14 @@ and pictures smaller than 12 points in either dimension are refused.
 Widths, heights and other supported layout values remain visible properties.
 
 The CLI detects supported hidden runs, tracked text insertions and deletions,
-and plain review comments. Each has a separate per-file choice. Word authors,
+formatting revisions and review comments. Hidden text, revisions and comments
+each have a separate per-file choice. Word authors,
 dates and source IDs are removed even when the user keeps the annotation.
-The strict subset excludes overlapping comment ranges, formatted comments,
-paragraph-level revisions, moves, and hidden drawings. Top-level DOCX
+Replies in commentsExtended are linked by regenerated paragraph IDs.
+Only the root comment has a document anchor. Cycles, missing parents,
+overlapping ranges, hidden comment text and other collaboration parts
+prevent cleanup. The handler accepts or keeps supported paragraph and run
+formatting snapshots. Moves and hidden drawings remain unsupported. Top-level DOCX
 detection checks the ZIP directory for a late manifest. The package walker
 validates all ZIP entries before allowing output.
 
@@ -61,17 +101,25 @@ generated IDs in first-use order. The output contains only active font
 records with recognized substitution hints. Unsupported text shaping,
 conflicting font mappings and mixed hyphenation policies prevent cleanup.
 
-The handler drops editing IDs, proofing status, zoom, unused tab stops and
+The handler removes recognized Word document, paragraph, row and drawing
+IDs, proofing markers and cached page breaks. Ignorable namespace declarations
+do not permit arbitrary extension elements. It also drops zoom, proofing
+status, unused tab stops and
 inactive proofing locales. It keeps a settings part when one was present,
 even if all its values were removed. Its presence affects how Writer
 calculates paragraph spacing.
 
 Run `sh tools/docxcheck/test.sh` from the repository root. The script checks
-seven synthetic DOCX fixtures, including multi-page reports, mixed styles,
-inherited spacing, direct overrides and tables. It verifies each output and
+twelve synthetic DOCX fixtures, including multi-page reports, mixed styles,
+inherited spacing, nested tables, borders, shading, merged cells, page fields,
+floating images, linked contents, equations, lists and sections. It verifies each output and
 compares the bytes after a second cleanup. LibreOffice and Poppler in Docker
 compare extracted text and every page at 144 DPI. This checks layout in
 LibreOffice. Rendering in Microsoft Word needs separate validation.
+
+Run `go test ./internal/format/office -run '^$' -bench WordStrip -benchmem`
+to measure cleanup time and allocations for the sections, pictures and
+threaded review fixtures.
 
 ## Scope
 

@@ -18,6 +18,12 @@ const xmlNamespace = "http://www.w3.org/XML/1998/namespace"
 // storyWriter validates one story and writes the canonical XML. A run
 // remains buffered until adjacent formatting and cleanup decisions are known.
 type storyWriter struct {
+	mathBytes                                      int
+	sectionBreak                                   bool
+	change                                         propertyChange
+	navigation                                     navigation
+	mathStack                                      []mathNode
+	field                                          pageField
 	b                                              *format.Budget
 	w, out                                         io.Writer
 	root                                           string
@@ -26,9 +32,11 @@ type storyWriter struct {
 	choices                                        *storyChoices
 	stack                                          []string
 	table                                          simpleTable
+	borders                                        tableBorders
 	revision                                       revisionState
 	emptyAnchor                                    xml.Name
-	picture                                        *inlinePicture
+	picture                                        *wordPicture
+	anchorWidth, anchorHeight                      int64
 	pictureIndex                                   int
 	bodySeen, sectionSeen                          bool
 	sectionOrder                                   int
@@ -36,7 +44,7 @@ type storyWriter struct {
 	pageW, pageH, left, right, top, bottom, gutter int64
 
 	pContentSeen, pPrWritten, linkHasText bool
-	pPrOrder, listStage                   int
+	pPrOrder, listStage, listLevel        int
 	linkID, lastLinkID, skipProperty      string
 	pendingRun                            *format.Buffer
 	pendingProps                          string
@@ -84,20 +92,65 @@ func rewriteStyledStory(b *format.Budget, r io.Reader, w io.Writer, root string,
 	if err != nil {
 		return err
 	}
+	if len(s.field.sequence) != 0 {
+		return malformed("unterminated field")
+	}
 	if s.root == "document" && !s.bodySeen || len(s.stack) != 0 {
 		return malformed("Word document has no body")
 	}
+	if s.navigation.closed != len(s.navigation.names) {
+		return malformed("unresolved bookmark or internal link")
+	}
+	return s.checkPage()
+}
+
+func (s *storyWriter) checkPage() error {
 	if s.pageSizeSeen != s.marginsSeen || s.pageSizeSeen && (s.pageW <= s.left+s.right+s.gutter || s.pageH <= s.top+s.bottom) {
 		return unsupported("page has no printable area")
+	}
+	const emuPerTwip = 635
+	if s.anchorWidth > 0 && (!s.pageSizeSeen || s.anchorWidth > (s.pageW-s.left-s.right-s.gutter)*emuPerTwip || s.anchorHeight > (s.pageH-s.top-s.bottom)*emuPerTwip) {
+		return unsupported("floating image exceeds printable area")
 	}
 	return nil
 }
 
 func (s *storyWriter) visit(token xml.Token) error {
+	if s.change.group != "" {
+		return s.readChange(token)
+	}
+	if len(s.mathStack) > 0 {
+		return s.mathToken(token)
+	}
+	if len(s.field.sequence) != 0 {
+		return s.readPageField(token)
+	}
+	if s.borders.element != "" {
+		body, err := s.borders.read(token)
+		if err != nil || body == "" {
+			return err
+		}
+		s.borders = tableBorders{}
+		if s.table.cell.open {
+			s.table.cell.borders = body
+			return nil
+		}
+		return writeString(s.out, body)
+	}
+	if s.table.cell.open {
+		if t, ok := token.(xml.StartElement); ok && t.Name == (xml.Name{Space: wordprocessingNS, Local: "tcBorders"}) {
+			c := s.table.cell
+			if c.leaf != "" || c.borders != "" || c.fill != "" {
+				return unsupported("misplaced cell borders")
+			}
+			return s.borders.begin(t)
+		}
+		return s.table.property(token, s.out)
+	}
 	if s.emptyAnchor.Local != "" {
 		end, ok := token.(xml.EndElement)
 		if !ok || end.Name != s.emptyAnchor {
-			return malformed("nonempty comment anchor")
+			return malformed("nonempty Word marker")
 		}
 		s.emptyAnchor = xml.Name{}
 		return nil
@@ -109,6 +162,16 @@ func (s *storyWriter) visit(token xml.Token) error {
 		}
 		if err := s.picture.write(s.out, s.pictureIndex); err != nil {
 			return err
+		}
+		if s.picture.floating {
+			if s.root != "document" || len(s.stack) != 5 || s.stack[1] != "body" || s.stack[2] != "p" {
+				return unsupported("floating picture outside body paragraph")
+			}
+			// The picture matcher validated both dimensions as 31-bit integers.
+			width, _ := strconv.ParseInt(s.picture.width, 10, 32)
+			height, _ := strconv.ParseInt(s.picture.height, 10, 32)
+			s.anchorHeight = max(s.anchorHeight, height+s.picture.distances[0]+s.picture.distances[1])
+			s.anchorWidth = max(s.anchorWidth, width+s.picture.distances[2]+s.picture.distances[3])
 		}
 		if s.used != nil {
 			s.used(s.picture.id)
@@ -126,11 +189,65 @@ func (s *storyWriter) visit(token xml.Token) error {
 		return unsupported("Word XML comments need a cleanup decision")
 	}
 	return nil
-
 }
 
 func (s *storyWriter) start(t xml.StartElement) error {
 	parent := simpleParent(s.stack)
+	if parent == "tblPr" && t.Name == (xml.Name{Space: wordprocessingNS, Local: "tblBorders"}) {
+		if s.table.borders {
+			return malformed("duplicate table borders")
+		}
+		s.table.borders = true
+		return s.borders.begin(t)
+	}
+	if handled, err := s.table.beginProperties(parent, t); handled || err != nil {
+		return err
+	}
+	if t.Name == (xml.Name{Space: mathNS, Local: "oMath"}) {
+		return s.equation(t, parent)
+	}
+	if t.Name.Space == wordprocessingNS {
+		switch {
+		case t.Name.Local == "rPrChange" || t.Name.Local == "pPrChange":
+			return s.beginChange(t, parent)
+		case parent == "tblPr" && t.Name.Local == "tblStyle":
+			style, err := oneWordAttr(t, "val")
+			if err != nil || s.choices == nil || !s.choices.gridAvailable || s.table.styled || s.table.widthHint || s.table.lookHint || s.table.borders || style != "TableGrid" && style != "TableNormal" {
+				return unsupported("unavailable table style")
+			}
+			s.table.styled = true
+			s.emptyAnchor = t.Name
+			if style == "TableGrid" {
+				s.choices.gridUsed = true
+				return writeString(s.out, `<w:tblStyle w:val="TableGrid"/>`)
+			}
+			return nil
+		case t.Name.Local == "bookmarkStart" || t.Name.Local == "bookmarkEnd":
+			return s.bookmark(t, parent)
+		case parent == "p" && t.Name.Local == "proofErr":
+			v, err := oneWordAttr(t, "type")
+			if err != nil || !slices.Contains([]string{"spellStart", "spellEnd", "gramStart", "gramEnd"}, v) {
+				return unsupported("unknown proofing marker")
+			}
+			s.emptyAnchor = t.Name
+			return nil
+		case parent == "r" && t.Name.Local == "lastRenderedPageBreak":
+			if _, _, err := simpleAttributes(s.b, t, nil); err != nil {
+				return err
+			}
+			s.emptyAnchor = t.Name
+			return nil
+		case parent == "tblPr" && (t.Name.Local == "tblW" || t.Name.Local == "tblLook"):
+			if err := s.table.hint(t); err != nil {
+				return err
+			}
+			s.emptyAnchor = t.Name
+			return nil
+		}
+	}
+	if t.Name.Space == wordprocessingNS && (t.Name.Local == "fldSimple" || t.Name.Local == "fldChar") {
+		return s.beginPageField(t, parent)
+	}
 	if parent == "r" && s.referenceRun {
 		return unsupported("content after a comment reference")
 	}
@@ -174,7 +291,12 @@ func (s *storyWriter) start(t xml.StartElement) error {
 	if t.Name.Space != wordprocessingNS || !simpleChild(parent, t.Name.Local, s.root) {
 		return unsupported("Word XML element is not understood")
 	}
-	if err := s.table.start(parent, t.Name.Local); err != nil {
+	if parent == "tbl" && t.Name.Local == "tblGrid" && !s.table.properties {
+		if err := writeString(s.out, "<w:tblPr></w:tblPr>"); err != nil {
+			return err
+		}
+	}
+	if err := s.table.start(parent, t); err != nil {
 		return err
 	}
 
@@ -223,7 +345,6 @@ func (s *storyWriter) annotation(t xml.StartElement, parent string) error {
 		return writeString(s.out, "<w:"+t.Name.Local+` w:id="`+id+`"/>`)
 	}
 	return nil
-
 }
 
 func (s *storyWriter) checkStructure(t xml.StartElement, parent string) error {
@@ -232,7 +353,7 @@ func (s *storyWriter) checkStructure(t xml.StartElement, parent string) error {
 			return unsupported("hidden pictures are not supported")
 		}
 		s.pictureIndex++
-		s.picture = &inlinePicture{}
+		s.picture = &wordPicture{}
 		s.runHasContent = true
 	}
 	if t.Name.Local == "body" {
@@ -251,6 +372,12 @@ func (s *storyWriter) checkStructure(t xml.StartElement, parent string) error {
 			return unsupported("paragraph after section properties")
 		}
 	}
+	if t.Name.Local == "sectPr" {
+		if parent == "pPr" && (len(s.stack) != 4 || s.stack[1] != "body") {
+			return unsupported("misplaced section break")
+		}
+		s.sectionOrder = 0
+	}
 	if parent == "sectPr" {
 		order := sectionElementOrder(t.Name.Local)
 		if order <= s.sectionOrder {
@@ -259,7 +386,6 @@ func (s *storyWriter) checkStructure(t xml.StartElement, parent string) error {
 		s.sectionOrder = order
 	}
 	if t.Name.Local == "p" {
-
 		s.pContentSeen = false
 		s.lastLinkID = ""
 	}
@@ -293,6 +419,9 @@ func (s *storyWriter) checkStructure(t xml.StartElement, parent string) error {
 	}
 	if parent == "pPr" {
 		order := paragraphPropertyOrder(t.Name.Local)
+		if t.Name.Local == "sectPr" {
+			order = 5
+		}
 		if order <= s.pPrOrder {
 			return unsupported("duplicate or reordered paragraph property")
 		}
@@ -320,6 +449,8 @@ func (s *storyWriter) properties(t xml.StartElement, parent string) error {
 	var preserve bool
 	var err error
 	switch {
+	case t.Name.Local == "hyperlink":
+		attrs, err = s.link(t)
 	case t.Name.Local == "rStyle":
 		if s.choices == nil || !s.choices.template {
 			return unsupported("unexpected character style")
@@ -350,6 +481,17 @@ func (s *storyWriter) properties(t xml.StartElement, parent string) error {
 		switch style {
 		case "Title", "Subtitle", "Heading1", "Heading2", "Heading3", "Heading4", "Heading5", "Heading6", "Heading7", "Heading8", "Heading9", "BodyText", "NoSpacing", "Quote":
 			attrs = ` w:val="` + style + `"`
+		case "Header", "Footer":
+			if !s.choices.stockPagesAvailable || style == "Header" && s.root != "hdr" || style == "Footer" && s.root != "ftr" {
+				return unsupported("unavailable header or footer style")
+			}
+			attrs = ` w:val="` + style + `"`
+		case "ListBullet", "ListBullet2", "ListBullet3", "ListNumber", "ListNumber2", "ListNumber3":
+			if !s.choices.stockListsAvailable || s.root != "document" {
+				return unsupported("unavailable template list style")
+			}
+			s.choices.stockListUsed = true
+			attrs = ` w:val="` + style + `"`
 		case "Normal":
 			s.skipProperty = "pStyle"
 		default:
@@ -365,15 +507,16 @@ func (s *storyWriter) properties(t xml.StartElement, parent string) error {
 		}
 		switch t.Name.Local {
 		case "ilvl":
-			if s.listStage != 0 || val != "0" {
+			if s.listStage != 0 || len(val) != 1 || val[0] < '0' || val[0] >= '0'+maxListLevels {
 				return unsupported("unsupported paragraph list level")
 			}
+			s.listLevel = int(val[0] - '0')
 			s.listStage = 1
 		case "numId":
 			if s.listStage != 1 {
 				return unsupported("missing paragraph list level")
 			}
-			val, err = s.choices.lists.use(val)
+			val, err = s.choices.lists.use(val, s.listLevel)
 			s.listStage = 2
 		}
 		attrs = ` w:val="` + val + `"`
@@ -391,6 +534,18 @@ func (s *storyWriter) properties(t xml.StartElement, parent string) error {
 	}
 	if (t.Name.Local == "jc" || t.Name.Local == "spacing") && attrs == "" {
 		s.skipProperty = t.Name.Local
+	}
+	if t.Name.Local == "color" {
+		for table := &s.table; table != nil; table = table.outer {
+			if table.cell.fill != "" {
+				bg, _ := strconv.ParseUint(table.cell.fill, 16, 24)
+				fg, _ := strconv.ParseUint(sectionColor(t), 16, 24)
+				if whiteContrast(fg)/whiteContrast(bg) < 4.5 {
+					return unsupported("text lacks contrast on shaded cell")
+				}
+				break
+			}
+		}
 	}
 	switch t.Name.Local {
 	case "pgSz":
@@ -483,6 +638,18 @@ func (s *storyWriter) end(t xml.EndElement) error {
 	if s.revision.kind == "del" && t.Name.Local == "delText" {
 		t.Name.Local = "t"
 	}
+	// A paragraph section break applies through the last run of that paragraph.
+	if t.Name.Local == "sectPr" && len(s.stack) > 1 && s.stack[len(s.stack)-2] == "pPr" {
+		s.sectionBreak = true
+	}
+	if t.Name.Local == "sectPr" && !s.sectionBreak || t.Name.Local == "p" && s.sectionBreak {
+		s.sectionBreak = false
+		if err := s.checkPage(); err != nil {
+			return err
+		}
+		s.pageSizeSeen, s.marginsSeen = false, false
+		s.anchorWidth, s.anchorHeight = 0, 0
+	}
 	if t.Name.Local == "numPr" && s.listStage != 2 {
 		return malformed("incomplete paragraph list reference")
 	}
@@ -512,7 +679,7 @@ func (s *storyWriter) end(t xml.EndElement) error {
 		if !s.linkHasText {
 			return unsupported("Word hyperlink has no visible text")
 		}
-		if s.used != nil {
+		if s.used != nil && !strings.HasPrefix(s.linkID, "#") {
 			s.used(s.linkID)
 		}
 		s.lastLinkID = s.linkID
@@ -522,7 +689,7 @@ func (s *storyWriter) end(t xml.EndElement) error {
 			return err
 		}
 	}
-	if t.Name.Local != "tblPr" && t.Name.Local != "t" && t.Name.Local != "cols" && t.Name.Local != "docGrid" && s.skipProperty != t.Name.Local &&
+	if t.Name.Local != "t" && t.Name.Local != "cols" && t.Name.Local != "docGrid" && s.skipProperty != t.Name.Local &&
 		(t.Name.Local != "pPr" || s.pPrWritten) && (t.Name.Local != "rPr" || s.rPrWritten) {
 		if err := writeString(s.out, "</w:"+t.Name.Local+">"); err != nil {
 			return err
@@ -601,7 +768,6 @@ func (s *storyWriter) text(t xml.CharData) error {
 		t = t[n:]
 	}
 	return nil
-
 }
 
 const maxCanonicalTextBytes = 512 << 10
@@ -640,7 +806,7 @@ func simpleChild(parent, child, root string) bool {
 	case "tr":
 		return child == "tc"
 	case "tc":
-		return child == "p"
+		return child == "p" || child == "tbl"
 	case "sectPr":
 		return sectionElementOrder(child) != 0
 	case "p":
@@ -648,7 +814,7 @@ func simpleChild(parent, child, root string) bool {
 	case "numPr":
 		return child == "ilvl" || child == "numId"
 	case "pPr":
-		return paragraphPropertyOrder(child) != 0
+		return child == "sectPr" || paragraphPropertyOrder(child) != 0
 	case "hyperlink", "ins", "del":
 		return child == "r"
 	case "r":
@@ -717,8 +883,8 @@ func simpleAttributes(b *format.Budget, start xml.StartElement, plan *relationsh
 		return "", false, err
 	}
 	if start.Name.Local == "gridCol" {
-		attrs, err := gridColumnAttributes(start)
-		return attrs, false, err
+		width, err := gridWidth(start)
+		return ` w:w="` + strconv.Itoa(width) + `"`, false, err
 	}
 	if sectionElementOrder(start.Name.Local) >= 3 {
 		attrs, err := sectionAttributes(start)
@@ -735,7 +901,7 @@ func simpleAttributes(b *format.Budget, start xml.StartElement, plan *relationsh
 		switch {
 		case attr.Name.Space == "xmlns" || attr.Name.Space == "" && attr.Name.Local == "xmlns":
 			// Prefix spelling is not part of the document's content.
-		case start.Name.Local == "p" && attr.Name.Space == "http://schemas.microsoft.com/office/word/2010/wordml" && (attr.Name.Local == "paraId" || attr.Name.Local == "textId"):
+		case (start.Name.Local == "p" || start.Name.Local == "tr") && attr.Name.Space == w14NS && (attr.Name.Local == "paraId" || attr.Name.Local == "textId"):
 			if _, e := strconv.ParseUint(attr.Value, 16, 32); len(attr.Value) != 8 || e != nil {
 				return "", false, malformed("invalid paragraph editing ID")
 			}
@@ -968,13 +1134,9 @@ func writeSimpleStart(w io.Writer, name, linkID string) error {
 	case "t", "delText":
 		return writeString(w, "<w:"+name+` xml:space="preserve">`)
 	case "hyperlink":
-		return writeString(w, `<w:hyperlink r:id="`+linkID+`">`)
+		return writeString(w, linkMarkup(linkID))
 	case "headerReference", "footerReference":
 		return writeString(w, "<w:"+name+` r:id="`+linkID+`" w:type="default">`)
-	case "tbl":
-		return writeString(w, "<w:tbl><w:tblPr></w:tblPr>")
-	case "tblPr":
-		return nil
 	case "ilvl", "numId", "gridCol", "pgSz", "pgMar":
 		return writeString(w, "<w:"+name+linkID+">")
 	case "pStyle", "rStyle", "jc", "spacing", "b", "i", "u", "color", "sz":

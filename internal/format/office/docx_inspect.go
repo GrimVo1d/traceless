@@ -112,7 +112,7 @@ func scanWordPart(b *format.Budget, data []byte, main bool, report *format.Repor
 			switch t.Name.Local {
 			case "vanish", "webHidden", "specVanish":
 				report.Add(format.Field{Name: "Hidden formatting", Value: "present"}, false, 0)
-			case "comment", "ins", "del", "moveFrom", "moveTo":
+			case "comment", "ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange":
 				report.Add(format.Field{Name: "Review markup: " + t.Name.Local, Value: "present"}, false, 0)
 				for _, a := range t.Attr {
 					if a.Name.Space == wordprocessingNS && (a.Name.Local == "author" || a.Name.Local == "date" || a.Name.Local == "initials") {

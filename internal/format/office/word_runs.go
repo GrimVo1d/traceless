@@ -17,7 +17,14 @@ func (s *storyWriter) release() {
 }
 
 func (s *storyWriter) finishRun() error {
-	if s.revision.kind != "" && s.runHasText {
+	if s.rPrOrder == 100 && !s.runHasText {
+		return unsupported("formatting revision without text")
+	}
+	if s.rPrOrder == 100 && s.hiddenRun && s.choices.hidden == Remove {
+		// An omitted snapshot must not create a gap in the surviving revision IDs.
+		s.revision.sequence--
+	}
+	if s.revision.kind != "" && s.runHasText && !(s.hiddenRun && s.choices.hidden == Remove && s.choices.revisions == Keep) {
 		s.revision.text = true
 	}
 	if s.runHasContent && !(s.revision.kind == "del" && s.choices.revisions == Remove) && !(s.hiddenRun && s.choices.hidden == Remove) {

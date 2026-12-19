@@ -35,6 +35,15 @@ func parseSettings(b *format.Budget, data []byte) (*wordSettings, error) {
 					return err
 				}
 			}
+			if parent == "settings" && name == "docId" && (t.Name.Space == w14NS || t.Name.Space == w15NS) {
+				key := t.Name.Space + "#docId"
+				if seen[key] || !validWordDocID(t) {
+					return malformed("invalid document editing ID")
+				}
+				seen[key] = true
+				stack = append(stack, name)
+				return nil
+			}
 			if t.Name.Space != wordprocessingNS || seen[name] && name != "rsid" {
 				return unsupported("unknown or repeated Word setting")
 			}

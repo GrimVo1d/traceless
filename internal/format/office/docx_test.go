@@ -315,7 +315,7 @@ func TestDOCXHandlerRebuildsTextHeaderAndFooter(t *testing.T) {
 }
 
 func FuzzDOCXHandler(f *testing.F) {
-	for _, name := range []string{"metadata", "writer-text", "writer-preformatted", "word-report", "word-mixed", "writer-mixed", "word-default", "word-inherited"} {
+	for _, name := range []string{"metadata", "writer-text", "writer-preformatted", "word-report", "word-mixed", "writer-mixed", "word-default", "word-inherited", "word-layout", "word-lists", "word-advanced", "word-sections", "word-pictures", "word-threads"} {
 		fixture, err := os.ReadFile("testdata/" + name + ".docx")
 		if err != nil {
 			f.Fatal(err)
@@ -433,6 +433,11 @@ func TestDOCXInlinePicture(t *testing.T) {
 	}
 	if err := (Handler{}).Verify(testBudget(), bytes.NewReader(clean.Bytes())); err != nil {
 		t.Fatal(err)
+	}
+	locked := strings.Replace(doc, "<a:graphic>", `<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic>`, 1)
+	var normalized bytes.Buffer
+	if err := (Handler{}).Strip(testBudget(), bytes.NewReader(build(locked)), &normalized); err != nil || !bytes.Equal(normalized.Bytes(), clean.Bytes()) {
+		t.Fatalf("image lock: %v", err)
 	}
 	if bytes.Contains(clean.Bytes(), []byte("private-filename")) {
 		t.Fatal("source filename in package")
@@ -574,6 +579,34 @@ func TestCommentChoices(t *testing.T) {
 		}
 		if err := h.Strip(testBudget(), bytes.NewReader(build(strings.Replace(doc, `w:id="30"`, `w:id="31"`, 1))), io.Discard); err == nil {
 			t.Fatal("accepted dangling comment range")
+		}
+	}
+	original := notes
+	for _, property := range []string{"<w:b/><w:i/>", "<w:vanish/>", "<w:sz w:val=\"1\"/>", "<w:b/><w:b/>"} {
+		notes = strings.Replace(original, "<w:t>", "<w:rPr>"+property+"</w:rPr><w:t>", 1)
+		var out bytes.Buffer
+		h := Handler{Comments: Keep}
+		err := h.Strip(testBudget(), bytes.NewReader(build(doc)), &out)
+		if property != "<w:b/><w:i/>" {
+			if err == nil {
+				t.Errorf("accepted comment properties %s", property)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = h.Verify(testBudget(), bytes.NewReader(out.Bytes())); err != nil {
+			t.Fatal(err)
+		}
+		p, _, err := capturePackage(testBudget(), bytes.NewReader(out.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		comment := string(p.parts[canonicalComments].Bytes())
+		p.Release()
+		if !strings.Contains(comment, "<w:b") || !strings.Contains(comment, "<w:i") || strings.Contains(comment, "private author") {
+			t.Fatal("incorrect formatted comment")
 		}
 	}
 }

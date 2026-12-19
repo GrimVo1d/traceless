@@ -36,20 +36,6 @@ func (d *docBuilder) build(origins map[string]string) (_ map[string]*format.Buff
 	}); err != nil {
 		return nil, err
 	}
-	if d.headerSource != "" {
-		if err = addOutputPart(d.b, out, canonicalHeader, func(w io.Writer) error {
-			return rewriteStyledStory(d.b, bytes.NewReader(d.p.parts[d.headerSource].Bytes()), w, "hdr", nil, nil, d.styles, d.choices)
-		}); err != nil {
-			return nil, err
-		}
-	}
-	if d.footerSource != "" {
-		if err = addOutputPart(d.b, out, canonicalFooter, func(w io.Writer) error {
-			return rewriteStyledStory(d.b, bytes.NewReader(d.p.parts[d.footerSource].Bytes()), w, "ftr", nil, nil, d.styles, d.choices)
-		}); err != nil {
-			return nil, err
-		}
-	}
 	if d.finalPlan != nil {
 		if err = addOutputPart(d.b, out, relationshipPartName(canonicalDocument), d.finalPlan.Write); err != nil {
 			return nil, err
@@ -62,40 +48,36 @@ func (d *docBuilder) build(origins map[string]string) (_ map[string]*format.Buff
 		if d.finalPlan != nil {
 			origins[relationshipPartName(canonicalDocument)] = d.docRelsName
 		}
-		if d.headerSource != "" {
-			origins[canonicalHeader] = d.headerSource
-		}
-		if d.footerSource != "" {
-			origins[canonicalFooter] = d.footerSource
-		}
 	}
 	return out, nil
 }
 
 func (d *docBuilder) writeParts(origins map[string]string, out map[string]*format.Buffer, ct *ContentTypes, kept map[string]bool) error {
 	if d.choices.template {
-		if err := wordTemplateOutput(d.b, d.p, out, origins, ct, kept); err != nil {
+		if err := d.wordTemplateOutput(out, origins, ct, kept); err != nil {
 			return err
 		}
-	}
-	if d.headerSource != "" {
-		ct.Overrides[canonicalHeader] = docxRelationshipTypes[officeRelationshipPrefix+"header"]
-		kept[canonicalHeader] = true
-	}
-	if d.footerSource != "" {
-		ct.Overrides[canonicalFooter] = docxRelationshipTypes[officeRelationshipPrefix+"footer"]
-		kept[canonicalFooter] = true
 	}
 	add := func(name, kind, source string, write func(io.Writer) error) error {
 		if err := addOutputPart(d.b, out, name, write); err != nil {
 			return err
 		}
-		ct.Overrides[name] = docxRelationshipTypes[officeRelationshipPrefix+kind]
+		if kind != threadRel {
+			kind = officeRelationshipPrefix + kind
+		}
+		ct.Overrides[name] = docxRelationshipTypes[kind]
 		kept[name] = true
 		if origins != nil {
 			origins[name] = source
 		}
 		return nil
+	}
+	for _, page := range d.pages {
+		if err := add(page.target, page.kind, page.source, func(w io.Writer) error {
+			return rewriteStyledStory(d.b, bytes.NewReader(d.p.parts[page.source].Bytes()), w, page.root, nil, nil, d.styles, d.choices)
+		}); err != nil {
+			return err
+		}
 	}
 	if d.choices.writer != nil {
 		if err := add(canonicalStyles, "styles", d.styleSource, d.choices.writer.write); err != nil {
@@ -112,6 +94,11 @@ func (d *docBuilder) writeParts(origins map[string]string, out map[string]*forma
 			return err
 		}
 	}
+	if d.choices.stockListUsed {
+		if err := add(canonicalNumbering, "numbering", canonicalNumbering, func(w io.Writer) error { _, err := w.Write(stockNumbering); return err }); err != nil {
+			return err
+		}
+	}
 	if d.choices.lists != nil && len(d.choices.lists.order) > 0 {
 		if err := add(canonicalNumbering, "numbering", d.listSource, d.choices.lists.write); err != nil {
 			return err
@@ -123,6 +110,11 @@ func (d *docBuilder) writeParts(origins map[string]string, out map[string]*forma
 		}
 	}
 	if d.choices.comments == Keep && d.choices.foundComments {
+		if d.threadSource != "" {
+			if err := add(threadPart, threadRel, d.threadSource, d.choices.notes.writeThreads); err != nil {
+				return err
+			}
+		}
 		if err := add(canonicalComments, "comments", d.commentSource, func(w io.Writer) error { return d.choices.notes.write(d.b, w) }); err != nil {
 			return err
 		}

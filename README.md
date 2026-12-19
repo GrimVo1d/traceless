@@ -128,7 +128,7 @@ tag, so rotated photos still display upright.
 | PNG | ✅ supported |
 | JPEG | ✅ baseline, extended and progressive |
 | ZIP | ✅ archives of files traceless cleans, nested archives too |
-| DOCX | Inspect reports document properties and flags partial results when cleanup is unavailable. Cleanup supports selected Word templates and Writer exports, mixed and inherited styles, simple tables and lists, inline PNG/JPEG images and annotations. See [DOCX scope](docs/office.md). |
+| DOCX | Inspect reports document properties and flags partial results when cleanup is unavailable. Cleanup supports selected Word templates and Writer exports, mixed and inherited styles, nested tables and lists, sections, internal links, basic equations, selected PNG/JPEG layouts and threaded comments. See [DOCX scope](docs/office.md). |
 | PPTX | Local `inspect` reports core and custom properties, extended properties, classic comment and notes parts, external hyperlinks and findings in supported PNG/JPEG media. `strip` and `verify` rebuild supported Office-template decks with titles, text, lists, tables, pictures and hyperlinks. Speaker notes, classic comments and hidden slides have per-file choices. See [PPTX scope](docs/office.md#pptx-slide-decks). |
 | Other Office documents, PDF, MP4 / HEIC, audio | 🗺️ planned |
 

@@ -5,8 +5,6 @@ import (
 	_ "embed"
 	"encoding/xml"
 	"io"
-	"maps"
-	"strconv"
 
 	"traceless/internal/format"
 )
@@ -31,6 +29,38 @@ var stockWordHashes = map[string]string{
 //go:embed word_defaults.xml
 var stockWordStyles []byte
 
+//go:embed word_numbering.xml
+var stockNumbering []byte
+
+//go:embed word_list_styles.xml
+var listStyles []byte
+
+//go:embed word_page_styles.xml
+var pageStyles []byte
+
+// These fragments come from the same fixed template. Only the original
+// template or a complete, byte-identical reduced layout can use them.
+var stockPageStyles = bytes.Replace(stockWordStyles, []byte("</w:styles>"), append(pageStyles, "</w:styles>"...), 1)
+var stockListStyles = bytes.Replace(stockPageStyles, []byte("</w:styles>"), append(listStyles, "</w:styles>"...), 1)
+
+//go:embed word_grid_style.xml
+var gridStyle []byte
+
+func withGrid(data []byte) []byte {
+	return bytes.Replace(data, []byte("</w:styles>"), append(gridStyle, "</w:styles>"...), 1)
+}
+
+var gridVariants = [][]byte{withGrid(stockWordStyles), withGrid(stockPageStyles), withGrid(stockListStyles)}
+
+func reducedStyles(data []byte) bool {
+	for _, v := range gridVariants {
+		if bytes.Equal(v, data) {
+			return true
+		}
+	}
+	return bytes.Equal(data, stockWordStyles) || bytes.Equal(data, stockPageStyles) || bytes.Equal(data, stockListStyles)
+}
+
 //go:embed word_settings.xml
 var stockWordSettings []byte
 
@@ -49,7 +79,7 @@ var wordTemplateParts = map[string]string{
 
 func stockWordLayout(p *capturedPackage) bool {
 	s := p.parts[canonicalStyles]
-	return s != nil && (bytes.Equal(s.Bytes(), stockWordStyles) || matchesLayout(s.Bytes(), stockWordHashes[canonicalStyles]))
+	return s != nil && (reducedStyles(s.Bytes()) || matchesLayout(s.Bytes(), stockWordHashes[canonicalStyles]))
 }
 
 func checkWordTemplate(p *capturedPackage, allowed map[string]bool) error {
@@ -77,7 +107,7 @@ func checkWordTemplate(p *capturedPackage, allowed map[string]bool) error {
 			return unsupported("unexpected Word template relationship")
 		}
 		data := p.parts[name].Bytes()
-		if !(name == canonicalStyles && bytes.Equal(data, stockWordStyles) || name == canonicalSettings && bytes.Equal(data, stockWordSettings) || matchesLayout(data, stockWordHashes[name])) {
+		if !(name == canonicalStyles && reducedStyles(data) || name == canonicalNumbering && bytes.Equal(data, stockNumbering) || name == canonicalSettings && bytes.Equal(data, stockWordSettings) || matchesLayout(data, stockWordHashes[name])) {
 			return unsupported("modified Word template part")
 		}
 		allowed[name] = true
@@ -99,12 +129,21 @@ func checkWordTemplate(p *capturedPackage, allowed map[string]bool) error {
 	return nil
 }
 
-func wordTemplateOutput(b *format.Budget, p *capturedPackage, out map[string]*format.Buffer, origins map[string]string, ct *ContentTypes, kept map[string]bool) error {
+func (d *docBuilder) wordTemplateOutput(out map[string]*format.Buffer, origins map[string]string, ct *ContentTypes, kept map[string]bool) error {
+	b, p := d.b, d.p
 	for _, name := range []string{canonicalStyles, canonicalSettings, canonicalFonts, stockTheme} {
 		data := p.parts[name].Bytes()
 		switch name {
 		case canonicalStyles:
 			data = stockWordStyles
+			if d.choices.stockListUsed {
+				data = stockListStyles
+			} else if len(d.pages) > 0 {
+				data = stockPageStyles
+			}
+			if d.choices.gridUsed {
+				data = withGrid(data)
+			}
 		case canonicalSettings:
 			data = stockWordSettings
 		}
@@ -120,118 +159,15 @@ func wordTemplateOutput(b *format.Budget, p *capturedPackage, out map[string]*fo
 	return nil
 }
 
-// templateTokens checks optional table hints against the actual rectangular
-// grid. The supported default table style has no conditional formatting.
 func templateTokens(b *format.Budget, r io.Reader, visit func(xml.Token) error) error {
-	var stack []string
-	var drawingDepth int
-	var widths []int
-	var cell int
-	seen := map[string]bool{}
-	return wordTokens(b, r, func(tok xml.Token) error {
-		// The inline image parser validates the complete DrawingML subtree.
-		if drawingDepth > 0 {
-			switch tok.(type) {
-			case xml.StartElement:
-				drawingDepth++
-			case xml.EndElement:
-				drawingDepth--
+	return wordTokens(b, r, func(token xml.Token) error {
+		if t, ok := token.(xml.StartElement); ok && t.Name.Space == wordprocessingNS && (t.Name.Local == "document" || t.Name.Local == "hdr" || t.Name.Local == "ftr") {
+			clean, err := withoutEditorHints(t)
+			if err != nil {
+				return err
 			}
-			if drawingDepth > 0 {
-				return visit(tok)
-			}
+			return visit(clean)
 		}
-		parent := simpleParent(stack)
-		switch t := tok.(type) {
-		case xml.StartElement:
-			if t.Name.Space != wordprocessingNS {
-				return unsupported("unsupported template markup")
-			}
-			name := t.Name.Local
-			if name == "drawing" {
-				drawingDepth = 1
-			}
-			if name == "document" {
-				v, e := withoutEditorHints(t)
-				if e != nil {
-					return e
-				}
-				tok = v
-			}
-			switch parent {
-			case "tcPr":
-				if name != "tcW" {
-					return unsupported("unknown table cell property")
-				}
-			case "tblPr":
-				if name != "tblW" && name != "tblLook" {
-					return unsupported("unknown table property")
-				}
-			case "tblW", "tblLook", "tcW":
-				return malformed("nested table property")
-			}
-			stack = append(stack, name)
-			switch name {
-			case "tbl":
-				widths = nil
-			case "gridCol":
-				a, e := styleAttrs(t)
-				if e != nil {
-					return e
-				}
-				width, _ := strconv.Atoi(a["w"])
-				widths = append(widths, width)
-			case "tr":
-				cell = 0
-			case "tc":
-				cell++
-				seen = map[string]bool{}
-			case "p":
-				if parent == "tc" {
-					seen["p"] = true
-				}
-			case "tblPr":
-				seen = map[string]bool{}
-			case "tblW", "tblLook", "tcPr", "tcW":
-				if seen[name] {
-					return malformed("duplicate table hint")
-				}
-				seen[name] = true
-				a, e := styleAttrs(t)
-				if e != nil {
-					return e
-				}
-				switch name {
-				case "tblW":
-					if parent != "tblPr" || len(a) != 2 || a["type"] != "auto" || a["w"] != "0" {
-						return unsupported("nondefault table width")
-					}
-				case "tblLook":
-					if parent != "tblPr" || !maps.Equal(a, map[string]string{"firstColumn": "1", "firstRow": "1", "lastColumn": "0", "lastRow": "0", "noHBand": "0", "noVBand": "1", "val": "04A0"}) {
-						return unsupported("unsupported table look")
-					}
-				case "tcPr":
-					if parent != "tc" || len(a) != 0 || seen["p"] {
-						return malformed("misplaced table cell properties")
-					}
-				case "tcW":
-					if parent != "tcPr" || cell < 1 || cell > len(widths) || len(a) != 2 || a["type"] != "dxa" || a["w"] != strconv.Itoa(widths[cell-1]) {
-						return unsupported("cell width differs from table grid")
-					}
-				}
-				return nil
-			}
-		case xml.EndElement:
-			stack = stack[:len(stack)-1]
-			switch t.Name.Local {
-			case "tblW", "tblLook", "tcPr", "tcW":
-				return nil
-			}
-		case xml.CharData:
-			if parent == "tcPr" || parent == "tblW" || parent == "tcW" || parent == "tblLook" {
-				return onlyWhitespace(t)
-			}
-		}
-		return visit(tok)
+		return visit(token)
 	})
 }

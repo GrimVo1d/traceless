@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"strconv"
+	"strings"
 
 	"traceless/internal/format"
 )
@@ -16,8 +17,15 @@ type listLevel struct {
 	start, kind, label string
 }
 
+// Word defines levels 0 through 8. Fixed arrays also bound the keys
+// used to deduplicate equivalent definitions during serialization.
+const maxListLevels = 9
+
+type listDefinition [maxListLevels]listLevel
+
 type numbering struct {
-	levels    map[string]*listLevel
+	depth     map[string]int
+	levels    map[string]*listDefinition
 	instances map[string]string
 	assigned  map[string]int
 	order     []string
@@ -34,14 +42,16 @@ func oneWordAttr(t xml.StartElement, key string) (string, error) {
 	return a[key], nil
 }
 
-// parseNumbering validates each list instance and its single visible level.
-// Level overrides, custom fonts, picture bullets and indentation are refused.
+// parseNumbering accepts contiguous definitions and canonicalizes their IDs.
+// Overrides, picture bullets and arbitrary label strings are refused.
 func parseNumbering(b *format.Budget, data []byte) (*numbering, error) {
-	n := &numbering{levels: make(map[string]*listLevel), instances: make(map[string]string)}
+	n := &numbering{levels: make(map[string]*listDefinition), instances: make(map[string]string)}
 	var stack []string
 	var level *listLevel
 	var instance string
-	multi, opened := false, false
+	var definition *listDefinition
+	var mode string
+	count := 0
 	order := 0
 	err := wordTokens(b, bytes.NewReader(data), func(token xml.Token) error {
 		switch t := token.(type) {
@@ -85,9 +95,9 @@ func parseNumbering(b *format.Budget, data []byte) (*numbering, error) {
 					if n.levels[id] != nil {
 						return malformed("duplicate list definition")
 					}
-					level = &listLevel{}
-					n.levels[id] = level
-					multi, opened = false, false
+					definition = &listDefinition{}
+					n.levels[id] = definition
+					mode, count = "", 0
 					order = 0
 				}
 			case parent == "abstractNum" && name == "multiLevelType":
@@ -95,19 +105,21 @@ func parseNumbering(b *format.Budget, data []byte) (*numbering, error) {
 				if err != nil {
 					return err
 				}
-				if v != "singleLevel" || multi || opened {
+				if !slices.Contains([]string{"singleLevel", "multilevel", "hybridMultilevel"}, v) || mode != "" || count != 0 {
 					return unsupported("unsupported multilevel list")
 				}
-				multi = true
+				mode = v
 			case parent == "abstractNum" && name == "lvl":
 				v, err := oneWordAttr(t, "ilvl")
 				if err != nil {
 					return err
 				}
-				if v != "0" || opened {
+				if count >= maxListLevels || v != strconv.Itoa(count) || count > 0 && mode == "singleLevel" {
 					return unsupported("unsupported list level")
 				}
-				opened = true
+				level = &definition[count]
+				count++
+				order = 0
 			case parent == "lvl":
 				v, err := oneWordAttr(t, "val")
 				if err != nil {
@@ -125,13 +137,13 @@ func parseNumbering(b *format.Budget, data []byte) (*numbering, error) {
 					level.start = strconv.FormatUint(i, 10)
 					order = 1
 				case "numFmt":
-					if order != 1 || v != "decimal" && v != "bullet" {
+					if order != 1 || !slices.Contains([]string{"decimal", "upperRoman", "lowerRoman", "upperLetter", "lowerLetter", "bullet"}, v) {
 						return unsupported("unsupported list numbering format")
 					}
 					level.kind = v
 					order = 2
 				case "lvlText":
-					if order != 2 || level.kind == "decimal" && !slices.Contains([]string{"%1.", "%1)", "(%1)", "%1"}, v) || level.kind == "bullet" && !slices.Contains([]string{"•", "◦", "▪"}, v) {
+					if order != 2 || !validListLabel(level.kind, v, count) {
 						return unsupported("unsupported list label")
 					}
 					level.label = v
@@ -162,7 +174,10 @@ func parseNumbering(b *format.Budget, data []byte) (*numbering, error) {
 			}
 			stack = append(stack, name)
 		case xml.EndElement:
-			if t.Name.Local == "abstractNum" && (level.label == "" || level.kind == "bullet" && level.start != "1") {
+			if t.Name.Local == "abstractNum" && count == 0 {
+				return malformed("empty list definition")
+			}
+			if t.Name.Local == "lvl" && (level.label == "" || level.kind == "bullet" && level.start != "1") {
 				return unsupported("incomplete or noncanonical list definition")
 			}
 			stack = stack[:len(stack)-1]
@@ -184,45 +199,90 @@ func parseNumbering(b *format.Budget, data []byte) (*numbering, error) {
 	return n, nil
 }
 
-func (n *numbering) reset() { n.assigned = make(map[string]int); n.order = nil }
+func validListLabel(kind, v string, count int) bool {
+	if kind == "bullet" {
+		return slices.Contains([]string{"•", "◦", "▪"}, v)
+	}
+	own := "%" + strconv.Itoa(count)
+	if v == own || v == own+"." || v == own+")" || v == "("+own+")" {
+		return true
+	}
+	for i := count - 1; i >= 1; i-- {
+		own = "%" + strconv.Itoa(i) + "." + own
+		if v == own || v == own+"." || v == own+")" {
+			return true
+		}
+	}
+	return false
+}
 
-func (n *numbering) use(raw string) (string, error) {
+func (n *numbering) reset() {
+	n.assigned = make(map[string]int)
+	n.depth = make(map[string]int)
+	n.order = nil
+}
+
+func (n *numbering) use(raw string, level int) (string, error) {
 	id, err := decimalID(raw)
 	if err != nil {
 		return "", err
 	}
-	if _, ok := n.instances[id]; !ok {
-		return "", malformed("unknown list instance")
+	def := n.levels[n.instances[id]]
+	if def == nil || level < 0 || level >= len(def) || def[level].kind == "" {
+		return "", malformed("unknown list or level")
 	}
-	i := n.assigned[id]
-	if i == 0 {
-		i = len(n.order) + 1
-		n.assigned[id] = i
+	if n.assigned[id] == 0 {
 		n.order = append(n.order, id)
+		n.assigned[id] = len(n.order)
 	}
-	return strconv.Itoa(i), nil
+	n.depth[id] = max(n.depth[id], level+1)
+	return strconv.Itoa(n.assigned[id]), nil
+}
+
+// Retain only the referenced prefix. Higher levels can affect a nested
+// counter even when no paragraph uses the parent level explicitly.
+func (n *numbering) definition(id string) listDefinition {
+	d := *n.levels[n.instances[id]]
+	clear(d[n.depth[id]:])
+	return d
 }
 
 func (n *numbering) write(w io.Writer) error {
 	if err := writeString(w, `<w:numbering xmlns:w="`+wordprocessingNS+`">`); err != nil {
 		return err
 	}
-	defs := make(map[listLevel]string)
+	defs := make(map[listDefinition]string)
 	for _, id := range n.order {
-		l := *n.levels[n.instances[id]]
-		if _, ok := defs[l]; ok {
+		d := n.definition(id)
+		if _, ok := defs[d]; ok {
 			continue
 		}
 		key := strconv.Itoa(len(defs))
-		defs[l] = key
-		if err := writeString(w, `<w:abstractNum w:abstractNumId="`+key+`"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="`+l.start+`"/><w:numFmt w:val="`+l.kind+`"/><w:lvlText w:val="`+l.label+`"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum>`); err != nil {
+		defs[d] = key
+		if err := d.write(w, key); err != nil {
 			return err
 		}
 	}
 	for _, id := range n.order {
-		if err := writeString(w, `<w:num w:numId="`+strconv.Itoa(n.assigned[id])+`"><w:abstractNumId w:val="`+defs[*n.levels[n.instances[id]]]+`"/></w:num>`); err != nil {
+		if err := writeString(w, `<w:num w:numId="`+strconv.Itoa(n.assigned[id])+`"><w:abstractNumId w:val="`+defs[n.definition(id)]+`"/></w:num>`); err != nil {
 			return err
 		}
 	}
 	return writeString(w, "</w:numbering>")
+}
+
+func (d *listDefinition) write(w io.Writer, id string) error {
+	mode := "singleLevel"
+	if d[1].kind != "" {
+		mode = "multilevel"
+	}
+	var body strings.Builder
+	body.WriteString(`<w:abstractNum w:abstractNumId="` + id + `"><w:multiLevelType w:val="` + mode + `"/>`)
+	for i, l := range d {
+		if l.kind == "" {
+			break
+		}
+		body.WriteString(`<w:lvl w:ilvl="` + strconv.Itoa(i) + `"><w:start w:val="` + l.start + `"/><w:numFmt w:val="` + l.kind + `"/><w:lvlText w:val="` + l.label + `"/><w:lvlJc w:val="left"/></w:lvl>`)
+	}
+	return writeString(w, body.String()+"</w:abstractNum>")
 }

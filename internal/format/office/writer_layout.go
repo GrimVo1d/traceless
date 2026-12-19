@@ -87,10 +87,9 @@ func withoutEditorHints(t xml.StartElement) (xml.StartElement, error) {
 				if decl.Name.Space != "xmlns" || decl.Name.Local != prefix {
 					continue
 				}
-				switch decl.Value {
-				case "http://schemas.microsoft.com/office/word/2010/wordml", "http://schemas.microsoft.com/office/word/2012/wordml", "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing":
-					valid = true
-				}
+				valid = wordEditorNamespace(decl.Value)
+				break
+
 			}
 			if !valid {
 				return t, unsupported("unknown ignorable Word namespace")

@@ -6,7 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 go build -o "$work/traceless" ./cmd/traceless
 docker build -q -t traceless-docxcheck tools/docxcheck
-for fixture in writer-text writer-preformatted writer-mixed word-report word-mixed word-default word-inherited; do
+for fixture in writer-text writer-preformatted writer-mixed word-report word-mixed word-default word-inherited word-layout word-lists word-advanced word-sections word-pictures; do
     original="$PWD/internal/format/office/testdata/$fixture.docx"
     clean="$work/$fixture.clean.docx"
     again="$work/$fixture.again.docx"
@@ -16,7 +16,7 @@ for fixture in writer-text writer-preformatted writer-mixed word-report word-mix
     cmp "$clean" "$again"
     # The unprivileged container user needs access to this single bind mount.
     chmod 644 "$clean"
-    docker run --rm --network none \
+    docker run --rm --network none --tmpfs /tmp:rw,size=384m,mode=1777 \
         -v "$original:/original.docx:ro" -v "$clean:/clean.docx:ro" \
         -v "$PWD/tools/docxcheck/check.sh:/check.sh:ro" \
         traceless-docxcheck sh /check.sh

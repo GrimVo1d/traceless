@@ -76,7 +76,7 @@ func TestWordPartialInspection(t *testing.T) {
 	types := strings.Replace(typesXML, "</Types>", `<Override PartName="/props.xml" ContentType="`+customType+`"/></Types>`, 1)
 	rels := strings.Replace(rootRelsXML, "</Relationships>", `<Relationship Id="custom" Type="`+officeRelationshipPrefix+`custom-properties" Target="props.xml"/></Relationships>`, 1)
 	props := `<Properties xmlns="` + propsBase + `custom-properties" xmlns:vt="` + propsBase + `docPropsVTypes"><property name="Team" pid="2"><vt:lpwstr>Example Team</vt:lpwstr></property></Properties>`
-	doc := strings.Replace(documentXML, "<w:p>", `<w:p><w:bookmarkStart w:id="1" w:name="Example"/><w:bookmarkEnd w:id="1"/><w:ins w:author="Editor" w:id="1"><w:r><w:t>New</w:t></w:r></w:ins>`, 1)
+	doc := strings.Replace(documentXML, "<w:p>", `<w:p><w:bookmarkStart w:id="1" w:name="Example" w:colFirst="0" w:colLast="1"/><w:bookmarkEnd w:id="1"/><w:ins w:author="Editor" w:id="1"><w:r><w:t>New</w:t></w:r></w:ins>`, 1)
 	build := func(doc, props string) []byte {
 		return packageZIPParts(t, []struct{ name, data string }{{"word/document.xml", doc}, {"props.xml", props}, {"_rels/.rels", rels}, {"word/_rels/document.xml.rels", documentRelsXML}, {"[Content_Types].xml", types}})
 	}

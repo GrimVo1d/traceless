@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
+	"strconv"
 
 	"traceless/internal/format"
 )
@@ -11,11 +13,12 @@ import (
 // docBuilder owns the source references and intermediate allocations for
 // one rebuild. Only the returned output parts outlive the builder.
 type docBuilder struct {
-	b             *format.Budget
-	p             *capturedPackage
-	choices       *storyChoices
-	allowed, used map[string]bool
-	held          int64
+	threadSource, threadID string
+	b                      *format.Budget
+	p                      *capturedPackage
+	choices                *storyChoices
+	allowed, used          map[string]bool
+	held                   int64
 
 	commentSource, commentRelID string
 	footSource, footRelID       string
@@ -23,7 +26,8 @@ type docBuilder struct {
 	settingsSource, settingsID  string
 	styleSource, styleID        string
 	fontSource, fontID          string
-	headerSource, footerSource  string
+	pages                       []pagePart
+	referenceOrder              map[string]int
 
 	settings     *wordSettings
 	fonts        fontTable
@@ -37,6 +41,8 @@ type docBuilder struct {
 	firstPlan, finalPlan *relationshipPlan
 	selected             []Relationship
 }
+
+type pagePart struct{ source, target, root, kind string }
 
 func prepareSimpleDOCX(b *format.Budget, p *capturedPackage, origins map[string]string, choices *storyChoices) (map[string]*format.Buffer, error) {
 	d := docBuilder{
@@ -92,6 +98,17 @@ func (d *docBuilder) validateParts() error {
 	d.allowed = map[string]bool{canonicalTypes: true, canonicalRootRels: true, d.p.main: true}
 	d.choices.template = stockWordLayout(d.p)
 	if d.choices.template {
+		styles := d.p.parts[canonicalStyles].Bytes()
+		d.choices.gridAvailable = matchesLayout(styles, stockWordHashes[canonicalStyles])
+		for i, v := range gridVariants {
+			if bytes.Equal(styles, v) {
+				d.choices.gridAvailable = true
+				styles = [][]byte{stockWordStyles, stockPageStyles, stockListStyles}[i]
+				break
+			}
+		}
+		d.choices.stockPagesAvailable = !bytes.Equal(styles, stockWordStyles)
+		d.choices.stockListsAvailable = d.choices.stockPagesAvailable && !bytes.Equal(styles, stockPageStyles)
 		if err := checkWordTemplate(d.p, d.allowed); err != nil {
 			return err
 		}
@@ -130,6 +147,14 @@ func (d *docBuilder) validateParts() error {
 			}
 		}
 	}
+	if d.threadSource != "" {
+		if d.choices.notes == nil || !d.choices.foundComments {
+			return malformed("threads without comments")
+		}
+		if err := d.choices.notes.readThreads(d.b, d.p.parts[d.threadSource].Bytes()); err != nil {
+			return err
+		}
+	}
 	for part := range d.p.parts {
 		if !d.allowed[part] {
 			return unsupported("DOCX part is not supported by the text handler")
@@ -151,11 +176,20 @@ func (d *docBuilder) readRelationship(rel Relationship) error {
 		return e
 	}
 	if d.choices.template && wordTemplateParts[target] == rel.Type {
+		if target == canonicalNumbering {
+			d.listRelID = rel.ID
+		}
 		return nil
 	}
 	d.allowed[target] = true
 	data := d.p.parts[target]
 	switch rel.Type {
+	case threadRel:
+		if d.threadSource != "" || data == nil || data.Len() > 1<<20 {
+			return unsupported("duplicate or oversized comment threads")
+		}
+		d.threadSource, d.threadID = target, rel.ID
+		return nil
 	case officeRelationshipPrefix + "header", officeRelationshipPrefix + "footer":
 		return nil
 	case officeRelationshipPrefix + "image":
@@ -289,7 +323,15 @@ func (d *docBuilder) collectReferences() error {
 		d.choices.writer.autoHyphenation = d.settings != nil && d.settings.hyphenation != ""
 	}
 	if err = rewriteStyledStory(d.b, bytes.NewReader(d.p.parts[d.p.main].Bytes()), io.Discard, "document", d.firstPlan,
-		func(id string) { d.used[id] = true }, d.styles, d.choices); err != nil {
+		func(id string) {
+			if d.referenceOrder == nil {
+				d.referenceOrder = make(map[string]int)
+			}
+			if d.referenceOrder[id] == 0 {
+				d.referenceOrder[id] = len(d.referenceOrder) + 1
+			}
+			d.used[id] = true
+		}, d.styles, d.choices); err != nil {
 		return err
 	}
 	if d.choices.notes != nil {
@@ -298,6 +340,9 @@ func (d *docBuilder) collectReferences() error {
 		}
 		if d.choices.comments == Keep && d.choices.foundComments {
 			d.used[d.firstPlan.IDs[d.commentRelID]] = true
+			if d.threadID != "" {
+				d.used[d.firstPlan.IDs[d.threadID]] = true
+			}
 		}
 	}
 	if d.choices.footnotes != nil {
@@ -308,7 +353,10 @@ func (d *docBuilder) collectReferences() error {
 			d.used[d.firstPlan.IDs[d.footRelID]] = true
 		}
 	}
-	if d.choices.lists != nil && len(d.choices.lists.order) > 0 {
+	if d.choices.stockListUsed && d.listRelID == "" {
+		return malformed("missing template numbering")
+	}
+	if d.choices.stockListUsed || d.choices.lists != nil && len(d.choices.lists.order) > 0 {
 		d.used[d.firstPlan.IDs[d.listRelID]] = true
 	}
 	if d.settings != nil {
@@ -364,10 +412,18 @@ func (d *docBuilder) collectReferences() error {
 }
 
 func (d *docBuilder) planOutput() error {
+	counts := map[string]int{}
+	pages := map[string]string{}
+
 	if d.docRels == nil {
 		return nil
 	}
-	for _, rel := range d.docRels.Items {
+	items := slices.Clone(d.docRels.Items)
+	// Assign header and footer names in document order, independent of source filenames.
+	slices.SortStableFunc(items, func(a, b Relationship) int {
+		return d.referenceOrder[d.firstPlan.IDs[a.ID]] - d.referenceOrder[d.firstPlan.IDs[b.ID]]
+	})
+	for _, rel := range items {
 		if !d.used[d.firstPlan.IDs[rel.ID]] {
 			continue
 		}
@@ -389,14 +445,24 @@ func (d *docBuilder) planOutput() error {
 				rel.Target = canonicalFootnotes
 			case officeRelationshipPrefix + "comments":
 				rel.Target = canonicalComments
+			case threadRel:
+				rel.Target = threadPart
 			case officeRelationshipPrefix + "image":
 				rel.Target = d.mediaNames[target]
-			case officeRelationshipPrefix + "header":
-				d.headerSource = target
-				rel.Target = canonicalHeader
-			case officeRelationshipPrefix + "footer":
-				d.footerSource = target
-				rel.Target = canonicalFooter
+			case officeRelationshipPrefix + "header", officeRelationshipPrefix + "footer":
+				kind, root := "header", "hdr"
+				if rel.Type == officeRelationshipPrefix+"footer" {
+					kind, root = "footer", "ftr"
+				}
+				if pages[target] == "" {
+					if len(d.pages) >= 64 {
+						return unsupported("too many page stories")
+					}
+					counts[kind]++
+					pages[target] = "/word/" + kind + strconv.Itoa(counts[kind]) + ".xml"
+					d.pages = append(d.pages, pagePart{target, pages[target], root, kind})
+				}
+				rel.Target = pages[target]
 			}
 		}
 		d.selected = append(d.selected, rel)

@@ -3,6 +3,7 @@ package office
 import (
 	"bytes"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -23,13 +24,15 @@ var ErrCommentDecision = unsupported("comments require a cleanup decision")
 // commentSet accepts plain-text review notes with one or more paragraphs.
 // Anchors determine output order and IDs. Source authors and dates are omitted.
 type commentSet struct {
-	hasWord       bool
-	kind          string
-	notes         map[string]*format.Buffer
-	ids           map[string]int
-	order         []string
-	active, ended string
-	seen          map[string]bool
+	paragraphs, parents map[string]string
+	threadOrder         []string
+	hasWord             bool
+	kind                string
+	notes               map[string]*format.Buffer
+	ids                 map[string]int
+	order               []string
+	active, ended       string
+	seen                map[string]bool
 }
 
 func decimalID(s string) (string, error) {
@@ -43,9 +46,10 @@ func decimalID(s string) (string, error) {
 func (c *commentSet) release() { releaseParts(c.notes) }
 
 func parseNotes(b *format.Budget, data []byte, kind string) (*commentSet, error) {
-	c := &commentSet{kind: kind, notes: make(map[string]*format.Buffer)}
+	c := &commentSet{kind: kind, paragraphs: map[string]string{}, notes: make(map[string]*format.Buffer)}
 	var stack []string
 	var note *format.Buffer
+	var current string
 	var text *format.Buffer
 	defer func() {
 		if text != nil {
@@ -65,14 +69,40 @@ func parseNotes(b *format.Budget, data []byte, kind string) (*commentSet, error)
 				if _, _, err := simpleAttributes(b, t, nil); err != nil {
 					return err
 				}
+				if name == "r" {
+					if err := writeString(note, "<w:r>"); err != nil {
+						return err
+					}
+				}
 				if name == "p" {
 					hasParagraph = true
+					delete(c.paragraphs, current)
+					for _, a := range t.Attr {
+						if a.Name == (xml.Name{Space: w14NS, Local: "paraId"}) {
+							c.paragraphs[current] = strings.ToUpper(a.Value)
+						}
+					}
 					if err := writeString(note, "<w:p>"); err != nil {
 						return err
 					}
 				}
+			case parent == "r" && name == "rPr":
+				if _, _, err := simpleAttributes(b, t, nil); err != nil {
+					return err
+				}
+				if err := writeString(note, "<w:rPr>"); err != nil {
+					return err
+				}
+			case parent == "rPr" && runPropertyOrder(name) > 0 && name != "vanish" && name != "rStyle":
+				attrs, err := simplePropertyAttributes(t)
+				if err != nil {
+					return err
+				}
+				if err := writeString(note, "<w:"+name+attrs+"/>"); err != nil {
+					return err
+				}
 			case kind == "footnote" && parent == "r" && name == "footnoteRef":
-				if marker || bodyText || note.Len() != len("<w:p>") {
+				if marker || bodyText || note.Len() != len("<w:p><w:r>") {
 					return unsupported("misplaced footnote label")
 				}
 				if _, _, err := simpleAttributes(b, t, nil); err != nil {
@@ -97,6 +127,7 @@ func parseNotes(b *format.Budget, data []byte, kind string) (*commentSet, error)
 					return unsupported("invalid or excessive comment records")
 				}
 				note = format.NewBuffer(b)
+				current = id
 				c.notes[id] = note
 				hasParagraph, marker, bodyText = false, false, false
 			case parent == "r" && name == "t":
@@ -131,21 +162,21 @@ func parseNotes(b *format.Budget, data []byte, kind string) (*commentSet, error)
 				if !preserve && strings.TrimSpace(v) != v {
 					return unsupported("ambiguous comment whitespace")
 				}
-				// Serialize only text. The paragraph below is validated and rebuilt
+				// The paragraph is validated and rebuilt
 				// by the same story parser used for document text.
-				if err := writeString(note, `<w:r><w:t xml:space="preserve">`); err != nil {
+				if err := writeString(note, `<w:t xml:space="preserve">`); err != nil {
 					return err
 				}
 				if err := xml.EscapeText(note, text.Bytes()); err != nil {
 					return err
 				}
-				if err := writeString(note, "</w:t></w:r>"); err != nil {
+				if err := writeString(note, "</w:t>"); err != nil {
 					return err
 				}
 				text.Release()
 				text = nil
-			case "p":
-				if err := writeString(note, "</w:p>"); err != nil {
+			case "p", "r", "rPr":
+				if err := writeString(note, "</w:"+t.Name.Local+">"); err != nil {
 					return err
 				}
 			}
@@ -178,7 +209,7 @@ func (c *commentSet) anchor(t xml.StartElement) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(a) != 1 || c.notes[id] == nil || c.seen[id] {
+	if c.parents[id] != "" || len(a) != 1 || c.notes[id] == nil || c.seen[id] {
 		return "", malformed("unresolved or duplicate comment anchor")
 	}
 	switch t.Name.Local {
@@ -212,6 +243,9 @@ func (c *commentSet) anchor(t xml.StartElement) (string, error) {
 }
 
 func (c *commentSet) write(b *format.Budget, w io.Writer) error {
+	if err := c.resolveReplies(); err != nil {
+		return err
+	}
 	if len(c.seen) != len(c.notes) || c.active != "" || c.ended != "" {
 		return unsupported("comments without matching references")
 	}
@@ -242,7 +276,20 @@ func (c *commentSet) write(b *format.Budget, w io.Writer) error {
 				body = body[len("<w:p>"):]
 			}
 			if err == nil {
-				_, err = w.Write(body)
+				if c.parents != nil {
+					i := bytes.LastIndex(body, []byte("<w:p>"))
+					if i < 0 {
+						err = malformed("missing comment paragraph")
+					} else {
+						if _, err = w.Write(body[:i]); err == nil {
+							err = writeString(w, fmt.Sprintf(`<w:p xmlns:w14="%s" w14:paraId="%08X">`, w14NS, c.ids[id]+1))
+						}
+						body = body[i+len("<w:p>"):]
+					}
+				}
+				if err == nil {
+					_, err = w.Write(body)
+				}
 			}
 		}
 		buf.Release()

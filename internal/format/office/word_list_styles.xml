@@ -1,0 +1,60 @@
+  <w:style w:type="paragraph" w:styleId="ListBullet">
+    <w:name w:val="List Bullet" />
+    <w:basedOn w:val="Normal" />
+    <w:pPr>
+      <w:numPr>
+        <w:numId w:val="1" />
+      </w:numPr>
+      <w:contextualSpacing />
+    </w:pPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="ListBullet2">
+    <w:name w:val="List Bullet 2" />
+    <w:basedOn w:val="Normal" />
+    <w:pPr>
+      <w:numPr>
+        <w:numId w:val="2" />
+      </w:numPr>
+      <w:contextualSpacing />
+    </w:pPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="ListBullet3">
+    <w:name w:val="List Bullet 3" />
+    <w:basedOn w:val="Normal" />
+    <w:pPr>
+      <w:numPr>
+        <w:numId w:val="3" />
+      </w:numPr>
+      <w:contextualSpacing />
+    </w:pPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="ListNumber">
+    <w:name w:val="List Number" />
+    <w:basedOn w:val="Normal" />
+    <w:pPr>
+      <w:numPr>
+        <w:numId w:val="5" />
+      </w:numPr>
+      <w:contextualSpacing />
+    </w:pPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="ListNumber2">
+    <w:name w:val="List Number 2" />
+    <w:basedOn w:val="Normal" />
+    <w:pPr>
+      <w:numPr>
+        <w:numId w:val="6" />
+      </w:numPr>
+      <w:contextualSpacing />
+    </w:pPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="ListNumber3">
+    <w:name w:val="List Number 3" />
+    <w:basedOn w:val="Normal" />
+    <w:pPr>
+      <w:numPr>
+        <w:numId w:val="7" />
+      </w:numPr>
+      <w:contextualSpacing />
+    </w:pPr>
+  </w:style>

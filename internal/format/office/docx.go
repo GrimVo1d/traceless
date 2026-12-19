@@ -59,19 +59,23 @@ const HiddenField = "Hidden text"
 var ErrHiddenDecision = unsupported("hidden text requires a cleanup decision")
 
 type storyChoices struct {
-	template       bool
-	writer         *writerLayout
-	hasTab         bool
-	hasWord        bool
-	lists          *numbering
-	hidden         Decision
-	foundHidden    bool
-	revisions      Decision
-	foundRevisions bool
-	comments       Decision
-	foundComments  bool
-	notes          *commentSet
-	footnotes      *commentSet
+	gridAvailable, gridUsed bool
+	template                bool
+	stockListUsed           bool
+	stockListsAvailable     bool
+	stockPagesAvailable     bool
+	writer                  *writerLayout
+	hasTab                  bool
+	hasWord                 bool
+	lists                   *numbering
+	hidden                  Decision
+	foundHidden             bool
+	revisions               Decision
+	foundRevisions          bool
+	comments                Decision
+	foundComments           bool
+	notes                   *commentSet
+	footnotes               *commentSet
 }
 
 // Name implements format.Handler.
