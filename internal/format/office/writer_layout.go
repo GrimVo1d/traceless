@@ -106,6 +106,7 @@ type writerStyle struct {
 }
 
 type writerLayout struct {
+	docs            bool
 	defaultID       string
 	defaultOutput   string
 	autoHyphenation bool
@@ -488,7 +489,11 @@ func (l *writerLayout) tokens(b *format.Budget, r io.Reader, visit func(xml.Toke
 	mixed := len(l.layouts) > 1
 	pPrFirst := false
 	var seen map[string]bool
-	return wordTokens(b, r, func(token xml.Token) error {
+	read := wordTokens
+	if l.docs {
+		read = docsTokens
+	}
+	return read(b, r, func(token xml.Token) error {
 		if skipped.Local != "" {
 			end, ok := token.(xml.EndElement)
 			if !ok || end.Name != skipped {

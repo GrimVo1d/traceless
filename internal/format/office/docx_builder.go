@@ -141,9 +141,13 @@ func (d *docBuilder) validateParts() error {
 	}
 	if d.docRels != nil {
 		d.allowed[d.docRelsName] = true
-		for _, rel := range d.docRels.Items {
-			if err := d.readRelationship(rel); err != nil {
-				return err
+		if d.docsLayout() {
+			d.useDocsLayout()
+		} else {
+			for _, rel := range d.docRels.Items {
+				if err := d.readRelationship(rel); err != nil {
+					return err
+				}
 			}
 		}
 	}

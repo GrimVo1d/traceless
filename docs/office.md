@@ -20,6 +20,12 @@ and drops the stock preview, empty bibliography and editing history.
 Custom templates can require a partial inspection. The separate Writer
 path has its own restrictions below.
 
+A limited Google Docs export profile supports blank documents and simple
+text paragraphs. The theme, styles, settings, Arial font table and empty
+numbering definitions must match the recognized defaults. The handler
+validates the document separately and rebuilds its effective formatting.
+Other exports go through the general parsers and may only support inspection.
+
 The DOCX handler validates the ZIP/OPC package and document properties
 before writing output. It rebuilds text and basic direct formatting, keeps
 external hyperlinks after reporting them, rebuilds headers and footers
