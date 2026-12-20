@@ -98,6 +98,7 @@ go build -o traceless ./cmd/traceless
 |:--|:--|
 | `traceless inspect FILE...` | list the metadata in each file |
 | `traceless inspect -json FILE...` | the same, as JSON |
+| `traceless set [flags] FILE...` | edit metadata in a new `NAME.set.EXT` copy |
 | `traceless strip FILE...` | write `NAME.clean.EXT` next to each file |
 | `traceless strip -o OUT FILE` | choose the output path |
 | `traceless strip -inplace FILE...` | replace the originals |
@@ -121,6 +122,34 @@ straight from a camera fails it even after `inspect` comes back empty.
 The EXIF orientation is kept, as a minimal EXIF block holding only that
 tag, so rotated photos still display upright.
 
+### Editing metadata
+
+```sh
+traceless set photo.jpg
+traceless set --clear-empty slides.pptx
+traceless set --author "Jane Doe" --title "Field notes" notes.pdf
+traceless set --clear-empty --author= report.docx
+traceless set --comment "Release 1" bundle.zip
+```
+
+Without field flags, the CLI asks about each editable field. Press Enter to
+keep its current value. With `--clear-empty`, Enter deletes that field.
+Field flags skip the prompts and affect only the named fields. For example,
+`--clear-empty --author=` deletes the author and keeps the title. Skipping
+every field writes no copy. Use `-o PATH` for a single input.
+
+| Format | Field flags | Storage |
+|:--|:--|:--|
+| PNG | `--author`, `--title`, `--description`, `--keywords`, `--comment` | Text chunks, preserving localized variants |
+| JPEG | Same as PNG | IPTC and JPEG comment markers |
+| DOCX, PPTX | `--author`, `--title`, `--subject`, `--description`, `--keywords` | Core properties |
+| PDF | `--author`, `--title`, `--subject`, `--keywords` | Document information dictionary |
+| ZIP | `--comment` | Archive comment only |
+
+**Editing preserves other metadata.** Old values may remain in EXIF, XMP
+or embedded files. Use `strip` for cleanup where supported. Editing limits
+both input and output to 32 MiB and each value to 1,024 UTF-8 bytes.
+
 ## Formats
 
 | Format | Status |
@@ -130,7 +159,8 @@ tag, so rotated photos still display upright.
 | ZIP | ✅ archives of files traceless cleans, nested archives too |
 | DOCX | Inspect reports document properties and flags partial results when cleanup is unavailable. Cleanup supports selected Word templates and Writer exports, mixed and inherited styles, nested tables and lists, sections, internal links, basic equations, selected PNG/JPEG layouts and threaded comments. See [DOCX scope](docs/office.md). |
 | PPTX | Local `inspect` reports core and custom properties, extended properties, classic comment and notes parts, external hyperlinks and findings in supported PNG/JPEG media. `strip` and `verify` rebuild supported Office-template decks with titles, text, lists, tables, pictures and hyperlinks. Speaker notes, classic comments and hidden slides have per-file choices. See [PPTX scope](docs/office.md#pptx-slide-decks). |
-| Other Office documents, PDF, MP4 / HEIC, audio | 🗺️ planned |
+| PDF | `inspect` and `set` support a subset of PDFs with a single classic cross-reference table and direct stream lengths. Inspection reports the presence of catalog XMP. Encrypted files, incremental updates and cross-reference streams are unsupported. No `strip` or `verify`. |
+| Other Office documents, MP4 / HEIC, audio | 🗺️ planned |
 
 ## Limitations
 

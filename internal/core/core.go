@@ -15,8 +15,10 @@ import (
 	"path/filepath"
 
 	"traceless/internal/format"
+	"traceless/internal/format/edit"
 	"traceless/internal/format/jpeg"
 	"traceless/internal/format/office"
+	"traceless/internal/format/pdf"
 	"traceless/internal/format/png"
 	"traceless/internal/format/zip"
 )
@@ -28,7 +30,7 @@ func archiveHandler() zip.Handler {
 }
 
 func detectFile(b *format.Budget, br *bufio.Reader, file io.ReaderAt, size int64) (format.Handler, error) {
-	h, err := format.Detect(br, []format.Handler{png.Handler{}, jpeg.Handler{}, office.Handler{}, archiveHandler()})
+	h, err := format.Detect(br, []format.Handler{png.Handler{}, jpeg.Handler{}, pdf.Handler{}, office.Handler{}, archiveHandler()})
 	if _, generic := h.(zip.Handler); err != nil || !generic {
 		return h, err
 	}
@@ -179,15 +181,23 @@ func StripInPlace(ctx context.Context, l format.Limits, path string) (format.Han
 
 // StripFile creates and verifies a copy under the supplied cleanup choices.
 func (o FileOptions) StripFile(ctx context.Context, l format.Limits, src, dst string) (format.Handler, error) {
-	return o.stripFile(ctx, l, src, dst, false)
+	return o.writeFile(ctx, l, src, dst, false, nil)
 }
 
 // StripInPlace replaces the input after verifying it under the same choices.
 func (o FileOptions) StripInPlace(ctx context.Context, l format.Limits, path string) (format.Handler, error) {
-	return o.stripFile(ctx, l, path, path, true)
+	return o.writeFile(ctx, l, path, path, true, nil)
 }
 
-func (o FileOptions) stripFile(ctx context.Context, l format.Limits, src, dst string, inPlace bool) (format.Handler, error) {
+// SetFile writes a new copy with the requested changes and preserves other metadata.
+func (o FileOptions) SetFile(ctx context.Context, l format.Limits, src, dst string, changes edit.Changes) (format.Handler, error) {
+	if len(changes) == 0 {
+		return nil, errors.New("no metadata fields selected")
+	}
+	return o.writeFile(ctx, l, src, dst, false, changes)
+}
+
+func (o FileOptions) writeFile(ctx context.Context, l format.Limits, src, dst string, inPlace bool, changes edit.Changes) (format.Handler, error) {
 	in, info, err := openRegular(src)
 	if err != nil {
 		return nil, err
@@ -226,7 +236,25 @@ func (o FileOptions) stripFile(ctx context.Context, l format.Limits, src, dst st
 	// Strip and the check of its output share one budget, so the limits
 	// bound the whole call.
 	bw := bufio.NewWriter(b.Writer(ctxWriter{ctx, tmp}))
-	h, err = stripStream(b, h, br, bw)
+	if changes == nil {
+		h, err = stripStream(b, h, br, bw)
+	} else {
+		if info.Size() > edit.MaxFile {
+			return h, format.ErrLimit
+		}
+		source := format.NewBuffer(b)
+		defer source.Release()
+		if _, err = io.Copy(source, io.LimitReader(br, edit.MaxFile+1)); err != nil {
+			return h, err
+		}
+		if source.Len() > edit.MaxFile {
+			return h, format.ErrLimit
+		}
+		h, _, err = inspectStream(b, h, bytes.NewReader(source.Bytes()))
+		if err == nil {
+			err = edit.Apply(b, h.Name(), bytes.NewReader(source.Bytes()), bw, changes)
+		}
+	}
 	if err != nil {
 		return h, err
 	}
@@ -239,7 +267,13 @@ func (o FileOptions) stripFile(ctx context.Context, l format.Limits, src, dst st
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return h, err
 	}
-	if err := h.Verify(b, bufio.NewReader(ctxReader{ctx, tmp})); err != nil {
+	result := bufio.NewReader(ctxReader{ctx, tmp})
+	if changes == nil {
+		err = h.Verify(b, result)
+	} else {
+		_, err = h.Inspect(b, result)
+	}
+	if err != nil {
 		return h, fmt.Errorf("verifying output: %w", err)
 	}
 	if err := tmp.Chmod(perm); err != nil {

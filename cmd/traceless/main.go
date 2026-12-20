@@ -1,4 +1,4 @@
-// Command traceless inspects and removes metadata from files.
+// Command traceless inspects, edits and removes metadata from files.
 package main
 
 import (
@@ -22,8 +22,16 @@ import (
 
 const usage = `Usage:
   traceless inspect [-json] FILE... list the metadata in each file
+  traceless set [flags] FILE...     edit metadata in a new NAME.set.EXT copy
   traceless strip [flags] FILE...   write a copy of each file without metadata
   traceless verify [flags] FILE...          check that files contain no metadata
+
+Set flags:
+  -o PATH     output path (one input file only)
+  -author, -title, -description, -subject, -keywords, -comment TEXT
+  -clear-empty  delete explicitly blank fields instead of keeping them
+  Without field flags, prompt for each editable field. Other metadata stays.
+  Old values may remain in EXIF or XMP.
 
 Strip flags:
   -o PATH     output path (one input file only)
@@ -68,6 +76,8 @@ func run(args []string) int {
 	switch cmd {
 	case "inspect":
 		code = runInspect(ctx, args)
+	case "set":
+		code = runSet(ctx, args, os.Stdin)
 	case "strip":
 		code = runStrip(ctx, args)
 	case "verify":
