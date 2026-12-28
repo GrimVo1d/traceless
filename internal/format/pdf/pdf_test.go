@@ -2,8 +2,8 @@ package pdf
 
 import (
 	"bytes"
+	"context"
 	"errors"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -28,14 +28,18 @@ func TestPDF(t *testing.T) {
 	if !h.Match(data) {
 		t.Fatal("match")
 	}
-	if err := h.Verify(b, bytes.NewReader(data)); !errors.Is(err, format.ErrUnsupported) {
+	if err := h.Verify(b, bytes.NewReader(data)); !errors.Is(err, format.ErrMetadataRemains) {
 		t.Fatal(err)
 	}
-	if err := h.Strip(b, bytes.NewReader(data), io.Discard); !errors.Is(err, format.ErrUnsupported) {
+	var clean bytes.Buffer
+	if err := h.Strip(b, bytes.NewReader(data), &clean); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Verify(b, bytes.NewReader(clean.Bytes())); err != nil {
 		t.Fatal(err)
 	}
 	for _, src := range [][]byte{data, bytes.Replace(data, []byte(" /Info 6 0 R"), nil, 1)} {
-		out, err := Edit(src, map[string]string{"author": "Ёж (Test)", "title": ""})
+		out, err := Edit(b, src, map[string]string{"author": "Ёж (Test)", "title": ""})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,7 +67,7 @@ func TestRefuse(t *testing.T) {
 		}
 	}
 	var d document
-	d.offsets = make([]int, 4)
+	d.indicators = map[string]int{}
 	p := parser{data: []byte("<< /Fields [<< /FT /S#69g >>] >>")}
 	v, err := p.parse(0)
 	if err != nil || d.checkValue(v) != nil || !d.protected {
@@ -92,6 +96,7 @@ func TestStrings(t *testing.T) {
 
 func FuzzPDF(f *testing.F) {
 	f.Add(fixture(f))
+	f.Add(modern())
 	f.Add([]byte("%PDF-1.4\nstartxref\n9\n%%EOF"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		b := format.NewBudget(t.Context(), format.DefaultLimits)
@@ -102,7 +107,20 @@ func FuzzPDF(f *testing.F) {
 		if len(data) > 1<<20 {
 			return
 		}
+		var out bytes.Buffer
+		if err := (Handler{}).Strip(b, bytes.NewReader(data), &out); err == nil {
+			if err = (Handler{}).Verify(b, bytes.NewReader(out.Bytes())); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if b.Held() != 0 {
+			t.Fatal("budget leak")
+		}
 		p := parser{data: data}
 		_, _ = p.parse(0)
 	})
+}
+
+func open(data []byte) (*document, error) {
+	return readDocument(format.NewBudget(context.Background(), format.DefaultLimits), data)
 }

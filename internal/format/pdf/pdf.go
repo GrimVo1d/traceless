@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -13,7 +14,7 @@ import (
 )
 
 // Handler reads the active document dictionary, never page text.
-type Handler struct{}
+type Handler struct{ SubstituteFonts bool }
 
 // Name identifies the container.
 func (Handler) Name() string { return "PDF" }
@@ -21,140 +22,71 @@ func (Handler) Name() string { return "PDF" }
 // Match checks the PDF signature.
 func (Handler) Match(header []byte) bool { return bytes.HasPrefix(header, []byte("%PDF-")) }
 
-// Strip refuses cleanup until page reconstruction is available.
-func (Handler) Strip(*format.Budget, io.Reader, io.Writer) error {
-	return unsupported("PDF cleanup is unavailable")
-}
-
-// Verify never certifies an unprocessed PDF as clean.
-func (Handler) Verify(*format.Budget, io.Reader) error {
-	return unsupported("PDF cleanup verification is unavailable")
-}
-
 const (
-	// maxFile caps random access storage for classic PDF files.
+	// maxFile caps random access storage for PDF files.
 	maxFile = 32 << 20
 	// maxObjects bounds the cross-reference table.
 	maxObjects = 65536
 	// parserMemory reserves metadata trees, decoded fields and offsets.
-	parserMemory = 16 << 20
+	parserMemory = 112 << 20
 )
 
 type document struct {
-	data               []byte
-	offsets            []int
-	xref               int
-	protected          bool
-	trailer, info      map[string]value
-	infoStart, infoEnd int
-	xmp                bool
+	substituteFonts                     bool
+	budget                              *format.Budget
+	objects                             map[int]object
+	trailer, info                       map[string]value
+	protected                           bool
+	revisions, inflated, nodes, entries int
+	indicators                          map[string]int
+}
+
+type object struct {
+	value
+	raw, stream []byte
+	offset      int
 }
 
 func (p *parser) integer() int { return number(p.word()) }
 
-func open(data []byte) (*document, error) {
+func readDocument(b *format.Budget, data []byte) (*document, error) {
 	if len(data) < 10 || !(Handler{}).Match(data) || !slices.Contains([]string{"1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "2.0"}, string(data[5:8])) || data[8] != '\n' && data[8] != '\r' {
 		return nil, malformed("invalid header")
 	}
-	end := bytes.TrimRight(data, " \r\n\t")
-	if !bytes.HasSuffix(end, []byte("%%EOF")) {
-		return nil, malformed("missing EOF marker")
-	}
-	at := bytes.LastIndex(end, []byte("startxref"))
-	if at < 9 || len(end)-at > 128 {
-		return nil, malformed("missing startxref")
-	}
-	x := number(strings.TrimSpace(string(end[at+9 : len(end)-5])))
-	if x < 9 || x >= at {
-		return nil, malformed("invalid cross-reference offset")
-	}
-	p := parser{data: data[:at], pos: x}
-	if !p.take("xref") {
-		return nil, unsupported("cross-reference streams are unavailable")
-	}
-	if p.integer() != 0 {
-		return nil, unsupported("nonzero first cross-reference entry")
-	}
-	size := p.integer()
-	if size < 2 || size > maxObjects {
-		return nil, unsupported("unsupported cross-reference size")
-	}
-	d := &document{data: data, xref: x, offsets: make([]int, size)}
-	for i := range size {
-		offset, gen, kind := p.integer(), p.integer(), p.word()
-		if i == 0 && kind == "f" && offset == 0 && gen == 65535 {
-			continue
-		}
-		if i == 0 || kind != "n" || gen != 0 {
-			return nil, unsupported("free or versioned PDF objects")
-		}
-		if offset < 9 || offset >= x {
-			return nil, malformed("invalid object offset")
-		}
-		d.offsets[i] = offset
-	}
-	if p.word() != "trailer" {
-		return nil, unsupported("multiple cross-reference sections")
-	}
+	d := &document{budget: b, objects: map[int]object{}, trailer: map[string]value{}, indicators: map[string]int{}}
+	p := parser{data: data}
 	p.skip()
-
-	trailer, err := p.parse(0)
-	if err != nil {
-		return nil, err
-	}
-	d.trailer = trailer.dict
-
-	p.skip()
-	if p.pos != at || trailer.kind != "dict" || trailer.dict["Size"].kind != "number" || number(trailer.dict["Size"].text) != size {
-		return nil, malformed("invalid trailer")
-	}
-	for _, key := range []string{"Encrypt", "Prev", "XRefStm"} {
-		if _, ok := d.trailer[key]; ok {
-			return nil, unsupported("encrypted, incremental or hybrid PDF")
-		}
-	}
-	root, _, _, err := d.object(d.trailer["Root"])
-	if err != nil {
-		return nil, err
-	}
-	if root["Type"].kind != "name" || root["Type"].text != "Catalog" {
-		return nil, malformed("missing document catalog")
-	}
-	_, d.xmp = root["Metadata"]
-	if ref, ok := d.trailer["Info"]; ok {
-		d.info, d.infoStart, d.infoEnd, err = d.object(ref)
+	previous := 0
+	for p.pos < len(data) {
+		next, err := d.revision(&p, previous)
 		if err != nil {
 			return nil, err
 		}
-		if ref.ref == d.trailer["Root"].ref {
-			return nil, malformed("shared document dictionaries")
+		previous = next
+	}
+	root := d.objects[d.trailer["Root"].ref]
+	if root.dict["Type"].kind != "name" || root.dict["Type"].text != "Catalog" || root.stream != nil {
+		return nil, malformed("missing document catalog")
+	}
+	if ref, ok := d.trailer["Info"]; ok && ref.text != "null" {
+		obj := d.objects[ref.ref]
+		if obj.kind != "dict" || obj.stream != nil || ref.ref == d.trailer["Root"].ref {
+			return nil, malformed("invalid Info dictionary")
+		}
+		d.info = obj.dict
+	}
+	for _, obj := range d.objects {
+		if obj.dict["Type"].text == "XRef" {
+			continue
+		}
+		if obj.stream != nil && d.resolve(obj.dict["Length"]).unsigned() != len(obj.stream) {
+			return nil, malformed("active stream length mismatch")
+		}
+		if err := d.checkValue(obj.value); err != nil {
+			return nil, err
 		}
 	}
-	if err := d.checkObjects(); err != nil {
-		return nil, err
-	}
 	return d, nil
-}
-
-func (d *document) object(v value) (map[string]value, int, int, error) {
-	if v.kind != "ref" || v.ref <= 0 || v.ref >= len(d.offsets) {
-		return nil, 0, 0, malformed("invalid dictionary reference")
-	}
-	p := parser{data: d.data[:d.xref], pos: d.offsets[v.ref]}
-	if p.integer() != v.ref || p.integer() != 0 || p.word() != "obj" {
-		return nil, 0, 0, malformed("incorrect object header")
-	}
-	p.skip()
-	start := p.pos
-	entry, err := p.parse(0)
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	end := p.pos
-	if entry.kind != "dict" || p.word() != "endobj" {
-		return nil, 0, 0, malformed("invalid dictionary object")
-	}
-	return entry.dict, start, end, nil
 }
 
 func decodeText(s string) (string, error) {
@@ -189,7 +121,7 @@ func decodeText(s string) (string, error) {
 }
 
 func (d *document) fields() ([]format.Field, error) {
-	result := []format.Field{{Name: "Inspection scope", Value: "PDF document information and metadata indicators only"}}
+	result := []format.Field{{Name: "Inspection scope", Value: "Active Info, catalog XMP and structural indicators"}}
 	keys := make([]string, 0, len(d.info))
 	for k := range d.info {
 		keys = append(keys, k)
@@ -215,8 +147,21 @@ func (d *document) fields() ([]format.Field, error) {
 		}
 		result = append(result, format.Field{Name: k, Value: text})
 	}
-	if d.xmp {
-		result = append(result, format.Field{Name: "XMP", Value: "present, contents not inspected"})
+	if d.revisions > 1 {
+		result = append(result, format.Field{Name: "Revisions", Value: strconv.Itoa(d.revisions)})
+	}
+	for _, name := range []string{"Annotations", "Attachments", "Layers", "Forms", "Actions", "Metadata streams", "Signatures"} {
+		if n := d.indicators[name]; n > 0 {
+			result = append(result, format.Field{Name: name + " (indicators)", Value: strconv.Itoa(n)})
+		}
+	}
+	fields, err := d.xmp(nil)
+	if err != nil {
+		return nil, err
+	}
+	result = append(result, fields...)
+	if len(result) >= format.MaxFields {
+		return nil, format.ErrLimit
 	}
 	if id, ok := d.trailer["ID"]; ok {
 		if len(id.items) != 2 || id.items[0].kind != "string" || id.items[1].kind != "string" {
@@ -227,7 +172,7 @@ func (d *document) fields() ([]format.Field, error) {
 	return result, nil
 }
 
-// Inspect reads document information from a classic PDF.
+// Inspect reads document information from a PDF.
 func (Handler) Inspect(b *format.Budget, r io.Reader) ([]format.Field, error) {
 	if err := b.Hold(parserMemory); err != nil {
 		return nil, err
@@ -244,7 +189,7 @@ func (Handler) Inspect(b *format.Budget, r io.Reader) ([]format.Field, error) {
 	if err := b.Work(int64(buf.Len())); err != nil {
 		return nil, err
 	}
-	d, err := open(buf.Bytes())
+	d, err := readDocument(b, buf.Bytes())
 	if err != nil {
 		return nil, err
 	}

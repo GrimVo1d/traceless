@@ -1,4 +1,4 @@
-// Package pdf reads document metadata from single-revision PDF files.
+// Package pdf reads document metadata from PDF files.
 package pdf
 
 import (
@@ -15,7 +15,7 @@ const (
 	// maxDepth bounds recursive arrays and dictionaries.
 	maxDepth = 24
 	// maxValues limits the total number of nodes in metadata dictionaries.
-	maxValues = 4096
+	maxValues = 65536
 	// maxString bounds decoded metadata values.
 	maxString = 64 << 10
 )

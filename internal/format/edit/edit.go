@@ -81,7 +81,7 @@ func Apply(b *format.Budget, kind string, r io.Reader, w io.Writer, c Changes) e
 		}
 		switch kind {
 		case "PDF":
-			return pdf.Edit(data, c)
+			return pdf.Edit(b, data, c)
 		case "PNG":
 			return pngText(data, c)
 		case "JPEG":

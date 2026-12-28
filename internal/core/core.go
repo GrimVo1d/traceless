@@ -109,8 +109,10 @@ func verifyStream(b *format.Budget, h format.Handler, r io.Reader) (format.Handl
 
 // FileOptions applies explicit cleanup choices to a single top-level document.
 type FileOptions struct {
-	DOCX        office.Handler
-	fingerprint []byte
+	DOCX            office.Handler
+	RenderPDF       pdf.Render
+	SubstituteFonts bool
+	fingerprint     []byte
 }
 
 var errInputChanged = errors.New("input changed after inspection")
@@ -236,9 +238,20 @@ func (o FileOptions) writeFile(ctx context.Context, l format.Limits, src, dst st
 	// Strip and the check of its output share one budget, so the limits
 	// bound the whole call.
 	bw := bufio.NewWriter(b.Writer(ctxWriter{ctx, tmp}))
-	if changes == nil {
+	switch {
+	case o.SubstituteFonts:
+		if _, ok := h.(pdf.Handler); !ok || inPlace || changes != nil || o.RenderPDF != nil {
+			return h, format.ErrUnsupported
+		}
+		err = (pdf.Handler{SubstituteFonts: true}).Strip(b, br, bw)
+	case o.RenderPDF != nil:
+		if _, ok := h.(pdf.Handler); !ok || inPlace || changes != nil {
+			return h, fmt.Errorf("%w: rasterization requires a separate PDF copy", format.ErrUnsupported)
+		}
+		err = pdf.Rasterize(b, br, bw, o.RenderPDF)
+	case changes == nil:
 		h, err = stripStream(b, h, br, bw)
-	} else {
+	default:
 		if info.Size() > edit.MaxFile {
 			return h, format.ErrLimit
 		}

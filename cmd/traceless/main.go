@@ -34,6 +34,10 @@ Set flags:
   Old values may remain in EXIF or XMP.
 
 Strip flags:
+  -substitute-fonts  PDF only, approximate text with standard fonts (layout may change)
+  -rasterize  PDF only, render pages as images (loses searchable text)
+  Static forms require -rasterize. Visible answers remain in the image.
+  PDF cleanup removes annotations, links, attachments and interactive features.
   -o PATH     output path (one input file only)
   -inplace    replace the input files
   -notes delete|keep         choose how to handle PowerPoint speaker notes
@@ -137,9 +141,17 @@ func runStrip(ctx context.Context, args []string) int {
 	choices := registerChoices(fs)
 	input := bufio.NewReader(os.Stdin)
 	out := fs.String("o", "", "output path (one input file only)")
+	substitute := fs.Bool("substitute-fonts", false, "replace embedded PDF fonts")
+	raster := fs.Bool("rasterize", false, "render PDF pages")
 	inplace := fs.Bool("inplace", false, "replace the input files")
 	if err := fs.Parse(args); err != nil || fs.NArg() == 0 {
 		return usageError(err)
+	}
+	if *substitute && (*inplace || *raster) {
+		return usageError(errors.New("--substitute-fonts requires a separate text copy"))
+	}
+	if *raster && *inplace {
+		return usageError(errors.New("--rasterize requires a separate output"))
 	}
 	if *out != "" && *inplace {
 		return usageError(errors.New("-o and -inplace cannot be combined"))
@@ -179,7 +191,11 @@ func runStrip(ctx context.Context, args []string) int {
 			}
 			return options.StripFile(ctx, format.DefaultLimits, src, dst)
 		}
-		h, err := strip(core.FileOptions{})
+		initial := core.FileOptions{SubstituteFonts: *substitute}
+		if *raster {
+			initial.RenderPDF = renderPDF(ctx)
+		}
+		h, err := strip(initial)
 		status := ""
 		if needsDecision(err) {
 			var options core.FileOptions

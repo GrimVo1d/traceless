@@ -143,7 +143,7 @@ every field writes no copy. Use `-o PATH` for a single input.
 | PNG | `--author`, `--title`, `--description`, `--keywords`, `--comment` | Text chunks, preserving localized variants |
 | JPEG | Same as PNG | IPTC and JPEG comment markers |
 | DOCX, PPTX | `--author`, `--title`, `--subject`, `--description`, `--keywords` | Core properties |
-| PDF | `--author`, `--title`, `--subject`, `--keywords` | Document information dictionary |
+| PDF | `--author`, `--title`, `--subject`, `--keywords` | Document information dictionary and existing catalog XMP |
 | ZIP | `--comment` | Archive comment only |
 
 **Editing preserves other metadata.** Old values may remain in EXIF, XMP
@@ -159,8 +159,66 @@ both input and output to 32 MiB and each value to 1,024 UTF-8 bytes.
 | ZIP | ✅ archives of files traceless cleans, nested archives too |
 | DOCX | Inspect reports document properties and flags partial results when cleanup is unavailable. Cleanup supports selected Word templates and Writer exports, mixed and inherited styles, nested tables and lists, sections, internal links, basic equations, selected PNG/JPEG layouts and threaded comments. See [DOCX scope](docs/office.md). |
 | PPTX | Local `inspect` reports core and custom properties, extended properties, classic comment and notes parts, external hyperlinks and findings in supported PNG/JPEG media. `strip` and `verify` rebuild supported Office-template decks with titles, text, lists, tables, pictures and hyperlinks. Speaker notes, classic comments and hidden slides have per-file choices. See [PPTX scope](docs/office.md#pptx-slide-decks). |
-| PDF | `inspect` and `set` support a subset of PDFs with a single classic cross-reference table and direct stream lengths. Inspection reports the presence of catalog XMP. Encrypted files, incremental updates and cross-reference streams are unsupported. No `strip` or `verify`. |
+| PDF | Inspect and edit document properties, rebuild simple text pages or explicitly render pages as images. See [PDF scope](#pdf). |
 | Other Office documents, MP4 / HEIC, audio | 🗺️ planned |
+
+### PDF
+
+```sh
+traceless inspect report.pdf
+traceless strip report.pdf
+traceless verify report.clean.pdf
+```
+
+- `inspect` reads the active Info dictionary and common catalog XMP properties.
+  It reports revision counts and indicators of attachments, annotations,
+  forms, actions and layers. It does not list every historical value.
+- `set` writes a single revision and updates corresponding properties in
+  existing catalog XMP. Editing a multi-value property replaces the whole
+  property, including translations. Other objects can still contain copies.
+- `strip` keeps selectable text on simple pages using standard Type 1 fonts
+  and supported text operators. It discards earlier revisions, metadata,
+  attachments, actions, text notes and links. Check the copy before sharing.
+  Cleanup does not redact document content or guarantee that every glyph is visible.
+- `verify` requires a byte-for-byte match with a fresh rebuild, including
+  for image-only pages produced by traceless.
+
+For some text-only exports using embedded TrueType or Identity-H fonts,
+`traceless strip --substitute-fonts report.pdf` reconstructs selectable
+text with Helvetica. It requires simple one-to-one ToUnicode mappings
+and WinAnsi characters. Font metrics and spacing can change. A document
+can supply misleading character mappings, so compare the copy against
+the original before sharing it. This option requires a separate copy.
+
+For complex pages, explicitly choose an image-only copy. This loses text
+selection, search, links, annotations and interactive features. On macOS builds with cgo, ordinary pages use a separate
+CoreGraphics process with network and file writes disabled. This handles
+embedded images and scanned pages without OCR. Forms and builds without
+the macOS renderer use Poppler. For these cases build the Docker image
+once from the repository root. The local Docker container receives
+the PDF on standard input, with networking disabled and no host mounts.
+
+```sh
+docker build -t traceless-docxcheck tools/docxcheck
+traceless strip --rasterize -o rendered.pdf report.pdf
+traceless verify rendered.pdf
+```
+
+Rendering uses 144 dpi RGB, up to 12 megapixels per page. It cannot be
+combined with `--inplace`. Poppler requires a local Docker Unix socket.
+For static AcroForms, `--rasterize` preserves the stored appearance of text
+fields, choices and buttons. **Visible answers remain readable** in the
+image. Check the result against the original, especially if saved appearances
+may be stale. Password fields, file selectors, hidden widgets, missing
+appearances, dynamic XFA and forms mixed with other annotations are refused.
+Both cleanup modes refuse signed or linearized files, unapplied redactions
+and unsupported visual annotations.
+
+The parser accepts classic tables, supported cross-reference and object
+streams, and up to 64 linked revisions. Limits include 32 MiB per file
+and 512 pages for cleanup. Encrypted files, hybrid indexes, nonzero
+object generations and some compression methods are unsupported.
+Rasterization also requires the input to pass structural checks.
 
 ## Limitations
 

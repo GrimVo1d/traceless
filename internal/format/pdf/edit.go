@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,14 +19,27 @@ var keys = map[string]string{"author": "Author", "title": "Title", "subject": "S
 // Check physical boundaries before changing offsets. Do not patch bytes
 // identified by an untrusted xref inside another object or stream.
 func (d *document) checkValue(v value) error {
-	if v.kind == "ref" && (v.ref >= len(d.offsets) || v.ref == d.trailer["Info"].ref) {
+	if v.kind == "ref" && (d.objects[v.ref].kind == "" || v.ref == d.trailer["Info"].ref) {
 		return unsupported("dangling or shared Info reference")
 	}
 	if v.kind == "name" && (v.text == "Sig" || v.text == "DocMDP" || v.text == "DocTimeStamp") {
 		d.protected = true
+		d.indicators["Signatures"]++
 	}
 	for k, child := range v.dict {
 		switch k {
+		case "Annots":
+			d.indicators["Annotations"]++
+		case "EmbeddedFiles", "EF", "AF":
+			d.indicators["Attachments"]++
+		case "OCProperties", "OC":
+			d.indicators["Layers"]++
+		case "AcroForm":
+			d.indicators["Forms"]++
+		case "OpenAction", "AA", "JS":
+			d.indicators["Actions"]++
+		case "Metadata":
+			d.indicators["Metadata streams"]++
 		case "ByteRange", "Linearized", "DocMDP", "SigFlags":
 			d.protected = true
 		}
@@ -41,49 +55,6 @@ func (d *document) checkValue(v value) error {
 	return nil
 }
 
-func (d *document) checkObjects() error {
-	ids := make([]int, 0, len(d.offsets))
-	for i := 1; i < len(d.offsets); i++ {
-		ids = append(ids, i)
-	}
-	slices.SortFunc(ids, func(i, j int) int { return d.offsets[i] - d.offsets[j] })
-	p := parser{data: d.data[:d.xref]}
-	p.skip()
-	for _, i := range ids {
-		if p.pos != d.offsets[i] || p.integer() != i || p.integer() != 0 || p.word() != "obj" {
-			return malformed("object boundary mismatch")
-		}
-		v, err := p.parse(0)
-		if err != nil {
-			return err
-		}
-		if err := d.checkValue(v); err != nil {
-			return err
-		}
-		word := p.word()
-		if word == "stream" {
-			size := v.dict["Length"]
-			n := number(size.text)
-			if size.kind != "number" || n < 0 || !(p.take("\r\n") || p.take("\n")) || n > len(p.data)-p.pos {
-				return unsupported("unsupported stream length")
-			}
-			p.pos += n
-			if p.word() != "endstream" {
-				return malformed("stream boundary mismatch")
-			}
-			word = p.word()
-		}
-		if word != "endobj" {
-			return malformed("missing endobj")
-		}
-		p.skip()
-	}
-	if p.pos != d.xref {
-		return malformed("unindexed objects")
-	}
-	return nil
-}
-
 func encoded(s string) string {
 	raw := []byte{0xfe, 0xff}
 	for _, u := range utf16.Encode([]rune(s)) {
@@ -94,11 +65,11 @@ func encoded(s string) string {
 
 // Edit replaces the Info dictionary in a single revision. The previous
 // value is never left behind as an incremental update.
-func Edit(data []byte, changes map[string]string) ([]byte, error) {
+func Edit(b *format.Budget, data []byte, changes map[string]string) ([]byte, error) {
 	if len(data) > maxFile {
 		return nil, format.ErrLimit
 	}
-	d, err := open(data)
+	d, err := readDocument(b, data)
 	if err != nil {
 		return nil, err
 	}
@@ -144,37 +115,41 @@ func Edit(data []byte, changes map[string]string) ([]byte, error) {
 		}
 	}
 	dict.WriteString(" >>")
-	var out bytes.Buffer
+	if _, err := d.xmp(changes); err != nil {
+		return nil, err
+	}
 	ref := d.trailer["Info"].ref
+	size := d.trailer["Size"].unsigned()
 	if ref == 0 {
-		out.Write(data[:d.xref])
-		ref = len(d.offsets)
-		d.offsets = append(d.offsets, out.Len())
-		fmt.Fprintf(&out, "%d 0 obj\n%s\nendobj\n", ref, dict.String())
-	} else {
-		out.Write(data[:d.infoStart])
-		out.WriteString(dict.String())
-		out.Write(data[d.infoEnd:d.xref])
-		delta := out.Len() - d.xref
-		for i, off := range d.offsets {
-			if off >= d.infoEnd {
-				d.offsets[i] += delta
-			}
+		ref = size
+		size++
+	}
+	if size > maxObjects {
+		return nil, format.ErrLimit
+	}
+	d.objects[ref] = object{raw: []byte(dict.String())}
+	var out bytes.Buffer
+	out.Write(data[:8])
+	out.WriteString("\n%\xe2\xe3\xcf\xd3\n")
+	offsets := make([]int, size)
+	for _, id := range slices.Sorted(maps.Keys(d.objects)) {
+		o := d.objects[id]
+		if o.dict["Type"].text == "ObjStm" || o.dict["Type"].text == "XRef" {
+			continue
+		}
+		if id >= size {
+			return nil, malformed("object ID outside table")
+		}
+		offsets[id] = out.Len()
+		fmt.Fprintf(&out, "%d 0 obj\n", id)
+		out.Write(o.raw)
+		out.WriteString("\nendobj\n")
+		if out.Len() > maxFile {
+			return nil, format.ErrLimit
 		}
 	}
-	xref := out.Len()
-	fmt.Fprintf(&out, "xref\n0 %d\n0000000000 65535 f \n", len(d.offsets))
-	for _, pos := range d.offsets[1:] {
-		fmt.Fprintf(&out, "%010d 00000 n \n", pos)
-	}
-	fmt.Fprintf(&out, "trailer\n<< /Size %d /Root %d 0 R /Info %d 0 R", len(d.offsets), d.trailer["Root"].ref, ref)
-	for k := range d.trailer {
-		switch k {
-		case "Size", "Root", "Info", "ID":
-		default:
-			return nil, unsupported("unknown trailer entry")
-		}
-	}
+	xref := writeIndex(&out, offsets, d.trailer["Root"].ref)
+	fmt.Fprintf(&out, " /Info %d 0 R", ref)
 	if id, ok := d.trailer["ID"]; ok {
 		fmt.Fprintf(&out, " /ID [<%x><%x>]", id.items[0].text, id.items[1].text)
 	}
@@ -200,4 +175,26 @@ func escapeName(name string) string {
 		}
 	}
 	return out.String()
+}
+
+func writeIndex(out *bytes.Buffer, offsets []int, root int) int {
+	xref := out.Len()
+	fmt.Fprintf(out, "xref\n0 %d\n", len(offsets))
+	next := make([]int, len(offsets))
+	free := 0
+	for i := len(offsets) - 1; i >= 0; i-- {
+		if offsets[i] == 0 {
+			next[i] = free
+			free = i
+		}
+	}
+	for i, pos := range offsets {
+		if pos == 0 {
+			fmt.Fprintf(out, "%010d 65535 f \n", next[i])
+		} else {
+			fmt.Fprintf(out, "%010d 00000 n \n", pos)
+		}
+	}
+	fmt.Fprintf(out, "trailer\n<< /Size %d /Root %d 0 R", len(offsets), root)
+	return xref
 }
