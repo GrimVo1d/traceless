@@ -31,7 +31,11 @@ Set flags:
   -author, -title, -description, -subject, -keywords, -comment TEXT
   -clear-empty  delete explicitly blank fields instead of keeping them
   Without field flags, prompt for each editable field. Other metadata stays.
-  Old values may remain in EXIF or XMP.
+  HEIC, MP4 and MOV edit XMP only. Copies in other tag groups may remain.
+  Other formats may retain old values in EXIF or XMP.
+
+HEIC, MP4 and MOV require local Docker and the traceless-media image.
+Media cleanup re-encodes content to a separate copy and can increase size.
 
 Strip flags:
   -substitute-fonts  PDF only, approximate text with standard fonts (layout may change)

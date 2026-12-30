@@ -144,6 +144,7 @@ every field writes no copy. Use `-o PATH` for a single input.
 | JPEG | Same as PNG | IPTC and JPEG comment markers |
 | DOCX, PPTX | `--author`, `--title`, `--subject`, `--description`, `--keywords` | Core properties |
 | PDF | `--author`, `--title`, `--subject`, `--keywords` | Document information dictionary and existing catalog XMP |
+| HEIC, MP4, MOV | Same as PNG | XMP only. EXIF and QuickTime tags stay unchanged. |
 | ZIP | `--comment` | Archive comment only |
 
 **Editing preserves other metadata.** Old values may remain in EXIF, XMP
@@ -160,7 +161,49 @@ both input and output to 32 MiB and each value to 1,024 UTF-8 bytes.
 | DOCX | Inspect reports document properties and flags partial results when cleanup is unavailable. Cleanup supports selected Word templates and Writer exports, mixed and inherited styles, nested tables and lists, sections, internal links, basic equations, selected PNG/JPEG layouts and threaded comments. See [DOCX scope](docs/office.md). |
 | PPTX | Local `inspect` reports core and custom properties, extended properties, classic comment and notes parts, external hyperlinks and findings in supported PNG/JPEG media. `strip` and `verify` rebuild supported Office-template decks with titles, text, lists, tables, pictures and hyperlinks. Speaker notes, classic comments and hidden slides have per-file choices. See [PPTX scope](docs/office.md#pptx-slide-decks). |
 | PDF | Inspect and edit document properties, rebuild simple text pages or explicitly render pages as images. See [PDF scope](#pdf). |
-| Other Office documents, MP4 / HEIC, audio | 🗺️ planned |
+| HEIC / HEIF | Selected HEVC stills. See [Media](#media). |
+| MP4 / MOV | Selected single-video files with optional audio. See [Media](#media). |
+| Other Office documents, audio | 🗺️ planned |
+
+### Media
+
+All four commands for HEIC, MP4 and MOV require a local Docker Unix socket.
+Build the worker once from the repository root. The build downloads packages
+and uses only the `tools/media` directory. Each operation runs offline in a
+disposable container with no host mounts. Input and output travel through
+pipes. The worker uses temporary memory-backed storage.
+
+```sh
+docker build -t traceless-media tools/media
+traceless inspect photo.heic
+traceless set --title "Field notes" clip.mov
+traceless strip photo.heic clip.mov video.mp4
+traceless verify photo.clean.heic clip.clean.mov video.clean.mp4
+```
+
+- `inspect` includes technical fields even after cleanup. Use `verify` to
+  check for a byte-identical rebuild with the same codec versions.
+- `set` updates XMP Creator, Title, Description, Subject and UserComment.
+  Native camera tags and GPS may still be present. Use `strip` for cleanup.
+- `strip` requires a separate copy. It re-encodes decoded media and drops
+  source metadata, thumbnails and nonessential codec side data. Keep the
+  original. Copies can be much larger and some players may lack support
+  for lossless HEVC, H.264 or ALAC.
+- HEIC cleanup targets a single even-sized, 8-bit 4:2:0 image. It checks
+  decoded planes and rebuilds supported color information. Unsupported
+  profiles, alpha, depth and some tiled or transformed files are refused.
+  Different HEVC decoders may display small pixel differences.
+- Video cleanup targets unfragmented SDR with one supported video track
+  and optional mono or stereo audio. It checks decoded frame hashes and
+  timestamps and compares audio at 24-bit precision. Unsupported tracks,
+  chapters, protected content and HDR are refused. Captions embedded
+  in codec side data may be lost.
+- Limits are 128 MiB per input and output (32 MiB for editing), 12
+  megapixels per video frame and 40 megapixels per still. Container
+  memory and runtime limits can reject files below those limits.
+
+To run the local codec integration tests after building the worker, use
+`TRACELESS_MEDIA_TEST=1 go test -count=1 ./internal/format/bmff`.
 
 ### PDF
 

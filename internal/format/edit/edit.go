@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"traceless/internal/format"
+	"traceless/internal/format/bmff"
 	"traceless/internal/format/pdf"
 )
 
@@ -23,7 +24,7 @@ type Changes map[string]string
 // Fields returns the editable keys for the detected container.
 func Fields(kind string) []string {
 	switch kind {
-	case "PNG", "JPEG":
+	case "PNG", "JPEG", "HEIC", "MP4", "MOV":
 		return []string{"author", "title", "description", "keywords", "comment"}
 	case "DOCX", "PPTX":
 		return []string{"author", "title", "subject", "description", "keywords"}
@@ -80,6 +81,8 @@ func Apply(b *format.Budget, kind string, r io.Reader, w io.Writer, c Changes) e
 			return nil, err
 		}
 		switch kind {
+		case "HEIC", "MP4", "MOV":
+			return bmff.Handler(kind).Edit(b, data, c)
 		case "PDF":
 			return pdf.Edit(b, data, c)
 		case "PNG":

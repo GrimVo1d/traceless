@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 
 	"traceless/internal/format"
+	"traceless/internal/format/bmff"
 	"traceless/internal/format/edit"
 	"traceless/internal/format/jpeg"
 	"traceless/internal/format/office"
@@ -30,7 +31,7 @@ func archiveHandler() zip.Handler {
 }
 
 func detectFile(b *format.Budget, br *bufio.Reader, file io.ReaderAt, size int64) (format.Handler, error) {
-	h, err := format.Detect(br, []format.Handler{png.Handler{}, jpeg.Handler{}, pdf.Handler{}, office.Handler{}, archiveHandler()})
+	h, err := format.Detect(br, []format.Handler{png.Handler{}, jpeg.Handler{}, pdf.Handler{}, bmff.Handler("HEIC"), bmff.Handler("MP4"), bmff.Handler("MOV"), office.Handler{}, archiveHandler()})
 	if _, generic := h.(zip.Handler); err != nil || !generic {
 		return h, err
 	}
@@ -223,6 +224,9 @@ func (o FileOptions) writeFile(ctx context.Context, l format.Limits, src, dst st
 	}
 
 	h = o.handler(h)
+	if _, media := h.(bmff.Handler); media && inPlace {
+		return h, fmt.Errorf("%w: media cleanup requires a separate copy", format.ErrUnsupported)
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(dst), ".traceless-*")
 	if err != nil {
 		return h, err

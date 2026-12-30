@@ -170,3 +170,6 @@ func (b *Budget) tick(n int64) error {
 	b.sinceCheck = 0
 	return b.ctx.Err()
 }
+
+// Context allows isolated workers to stop with the parent operation.
+func (b *Budget) Context() context.Context { return b.ctx }
