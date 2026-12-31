@@ -26,7 +26,7 @@ func Fields(kind string) []string {
 	switch kind {
 	case "PNG", "JPEG", "HEIC", "MP4", "MOV":
 		return []string{"author", "title", "description", "keywords", "comment"}
-	case "DOCX", "PPTX":
+	case "DOCX", "PPTX", "XLSX":
 		return []string{"author", "title", "subject", "description", "keywords"}
 	case "PDF":
 		return []string{"author", "title", "subject", "keywords"}
@@ -91,7 +91,7 @@ func Apply(b *format.Budget, kind string, r io.Reader, w io.Writer, c Changes) e
 			return jpegText(data, c)
 		case "ZIP":
 			return zipComment(data, c["comment"])
-		case "DOCX", "PPTX":
+		case "DOCX", "PPTX", "XLSX":
 			return office(b, data, c)
 		}
 		return nil, unsupported("unknown file type")

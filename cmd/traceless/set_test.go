@@ -16,6 +16,7 @@ func TestSetFormats(t *testing.T) {
 	for _, tc := range []struct{ file, key, field string }{
 		{"png/testdata/metadata.png", "author", "iTXt Author"},
 		{"jpeg/testdata/metadata.jpg", "author", "IPTC By-line"},
+		{"office/testdata/metadata.xlsx", "author", "Core property: creator"},
 		{"office/testdata/metadata.docx", "author", "Core property: creator"},
 		{"office/testdata/clean.docx", "author", "Core property: creator"},
 		{"office/testdata/office-deck.pptx", "author", "Core property: creator"},

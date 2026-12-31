@@ -142,7 +142,7 @@ every field writes no copy. Use `-o PATH` for a single input.
 |:--|:--|:--|
 | PNG | `--author`, `--title`, `--description`, `--keywords`, `--comment` | Text chunks, preserving localized variants |
 | JPEG | Same as PNG | IPTC and JPEG comment markers |
-| DOCX, PPTX | `--author`, `--title`, `--subject`, `--description`, `--keywords` | Core properties |
+| DOCX, PPTX, XLSX | `--author`, `--title`, `--subject`, `--description`, `--keywords` | Core properties |
 | PDF | `--author`, `--title`, `--subject`, `--keywords` | Document information dictionary and existing catalog XMP |
 | HEIC, MP4, MOV | Same as PNG | XMP only. EXIF and QuickTime tags stay unchanged. |
 | ZIP | `--comment` | Archive comment only |
@@ -159,11 +159,28 @@ both input and output to 32 MiB and each value to 1,024 UTF-8 bytes.
 | JPEG | ✅ baseline, extended and progressive |
 | ZIP | ✅ archives of files traceless cleans, nested archives too |
 | DOCX | Inspect reports document properties and flags partial results when cleanup is unavailable. Cleanup supports selected Word templates and Writer exports, mixed and inherited styles, nested tables and lists, sections, internal links, basic equations, selected PNG/JPEG layouts and threaded comments. See [DOCX scope](docs/office.md). |
+| XLSX | `inspect` reports workbook properties and flags partial results. `strip` and `verify` support simple workbooks with multiple visible sheets, text, numbers, booleans, basic formulas and selected styles. See [XLSX scope](#xlsx-workbooks). |
 | PPTX | Local `inspect` reports core and custom properties, extended properties, classic comment and notes parts, external hyperlinks and findings in supported PNG/JPEG media. `strip` and `verify` rebuild supported Office-template decks with titles, text, lists, tables, pictures and hyperlinks. Speaker notes, classic comments and hidden slides have per-file choices. See [PPTX scope](docs/office.md#pptx-slide-decks). |
 | PDF | Inspect and edit document properties, rebuild simple text pages or explicitly render pages as images. See [PDF scope](#pdf). |
 | HEIC / HEIF | Selected HEVC stills. See [Media](#media). |
 | MP4 / MOV | Selected single-video files with optional audio. See [Media](#media). |
 | Other Office documents, audio | 🗺️ planned |
+
+### XLSX workbooks
+
+```sh
+traceless inspect budget.xlsx
+traceless strip -o clean.xlsx budget.xlsx
+traceless verify clean.xlsx
+```
+
+Cleanup rebuilds the workbook without document properties, unused shared strings,
+unused styles, view settings or print settings. Formula results are recalculated
+by the spreadsheet application on opening. Check the layout before sharing.
+Sheet names, cell contents and formulas remain in the file and may identify you.
+
+Cleanup refuses unsupported features such as hidden sheets, rows or columns,
+comments, hyperlinks, merged cells, custom number formats and external formulas.
 
 ### Media
 

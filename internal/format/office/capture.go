@@ -21,6 +21,7 @@ type capturedPackage struct {
 	held         int64
 	ready        bool
 	presentation bool
+	spreadsheet  bool
 }
 
 func (p *capturedPackage) Resolve(name string, _ []byte) (format.Handler, bool, error) {
@@ -80,6 +81,11 @@ func (p *capturedPackage) Finish() error {
 				target, err := ResolveTarget("/", rel.Target)
 				if err != nil {
 					return err
+				}
+				if ct.TypeOf(target) == xlMain {
+					p.spreadsheet = true
+					types = xlTypes
+					break
 				}
 				if ct.TypeOf(target) == pptMain {
 					p.presentation = true

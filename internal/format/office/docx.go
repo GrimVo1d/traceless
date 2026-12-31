@@ -99,8 +99,8 @@ func (Handler) Inspect(b *format.Budget, r io.Reader) ([]format.Field, error) {
 		return nil, err
 	}
 	defer p.Release()
-	if p.presentation {
-		return nil, unsupported("expected DOCX, found PPTX")
+	if p.presentation || p.spreadsheet {
+		return nil, unsupported("expected DOCX package")
 	}
 	return inspectDocument(b, p, archiveFields)
 }
@@ -112,6 +112,10 @@ func InspectOffice(b *format.Budget, r io.Reader) (format.Handler, []format.Fiel
 		return nil, nil, err
 	}
 	defer p.Release()
+	if p.spreadsheet {
+		fields, err = inspectBook(b, p, fields)
+		return Spreadsheet{}, fields, err
+	}
 	if p.presentation {
 		fields, err = inspectPresentation(b, p, fields)
 		return Presentation{}, fields, err
@@ -181,8 +185,8 @@ func (h Handler) Strip(b *format.Budget, r io.Reader, w io.Writer) error {
 		return err
 	}
 	defer p.Release()
-	if p.presentation {
-		return unsupported("expected DOCX, found PPTX")
+	if p.presentation || p.spreadsheet {
+		return unsupported("expected DOCX package")
 	}
 	return h.stripDocument(b, p, w)
 }
@@ -351,6 +355,9 @@ func (h Handler) StripOffice(b *format.Budget, r io.Reader, w io.Writer) (format
 		return h, err
 	}
 	defer p.Release()
+	if p.spreadsheet {
+		return Spreadsheet{}, stripBook(b, p, w)
+	}
 	if p.presentation {
 		ppt := Presentation{Notes: h.Notes, Comments: h.Comments, Hidden: h.Hidden}
 		return ppt, ppt.strip(b, p, w)
