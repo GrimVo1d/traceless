@@ -29,7 +29,7 @@ func choiceFlag(value, flag, action string) (office.Decision, error) {
 }
 
 func needsDecision(err error) bool {
-	return errors.Is(err, office.ErrNotesDecision) || errors.Is(err, office.ErrHiddenDecision) || errors.Is(err, office.ErrRevisionDecision) || errors.Is(err, office.ErrCommentDecision)
+	return errors.Is(err, office.ErrLinksDecision) || errors.Is(err, office.ErrNotesDecision) || errors.Is(err, office.ErrHiddenDecision) || errors.Is(err, office.ErrRevisionDecision) || errors.Is(err, office.ErrCommentDecision)
 }
 
 // chooseContent binds each requested choice to one inspected file.
@@ -40,7 +40,7 @@ func chooseContent(ctx context.Context, path string, flags office.Handler, input
 		return options, "", err
 	}
 	switch h.(type) {
-	case office.Handler, office.Presentation:
+	case office.Handler, office.Presentation, office.Spreadsheet:
 	default:
 		return options, "", errors.New("choices require a supported top-level Office document")
 	}
@@ -55,6 +55,10 @@ func chooseContent(ctx context.Context, path string, flags office.Handler, input
 			decision, target, flag, action, question = flags.Notes, &options.DOCX.Notes, "notes", "delete", "Should traceless delete the speaker notes?"
 		case office.CommentField:
 			decision, target, flag, action, question = flags.Comments, &options.DOCX.Comments, "comments", "delete", "Should traceless delete the comments?"
+		case office.HiddenCellsField:
+			decision, target, flag, action, question = flags.Hidden, &options.DOCX.Hidden, "hidden", "delete", "Delete hidden sheets and clear hidden rows and columns? Formula results may change."
+		case office.LinksField:
+			decision, target, flag, action, question = flags.Links, &options.DOCX.Links, "links", "delete", "Should traceless delete spreadsheet hyperlinks?"
 		case office.HiddenSlideField:
 			decision, target, flag, action, question = flags.Hidden, &options.DOCX.Hidden, "hidden", "delete", "Should traceless delete the hidden slides?"
 		case office.HiddenField:
@@ -110,14 +114,14 @@ func promptChoice(input *bufio.Reader, output io.Writer, path, question string) 
 	}
 }
 
-type choiceFlags struct{ notes, comments, revisions, hidden *string }
+type choiceFlags struct{ notes, comments, revisions, hidden, links *string }
 
 func registerChoices(fs *flag.FlagSet) choiceFlags {
 	notes := fs.String("notes", "", "delete or keep PowerPoint speaker notes")
 	comments := fs.String("comments", "", "delete or keep comments")
 	revisions := fs.String("revisions", "", "accept or keep tracked changes")
-	hidden := fs.String("hidden", "", "delete or keep hidden text or slides")
-	return choiceFlags{notes, comments, revisions, hidden}
+	hidden := fs.String("hidden", "", "delete or keep hidden text, slides or spreadsheet data")
+	return choiceFlags{notes, comments, revisions, hidden, fs.String("links", "", "delete or keep XLSX hyperlinks")}
 }
 
 func (f choiceFlags) decisions() (office.Handler, error) {
@@ -127,6 +131,7 @@ func (f choiceFlags) decisions() (office.Handler, error) {
 		name, action string
 		target       *office.Decision
 	}{
+		{f.links, "links", "delete", &h.Links},
 		{f.notes, "notes", "delete", &h.Notes},
 		{f.comments, "comments", "delete", &h.Comments},
 		{f.revisions, "revisions", "accept", &h.Revisions},

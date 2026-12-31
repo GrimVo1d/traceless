@@ -46,7 +46,8 @@ Strip flags:
   -inplace    replace the input files
   -notes delete|keep         choose how to handle PowerPoint speaker notes
   -comments delete|keep      choose how to handle comments
-  -hidden delete|keep        choose how to handle hidden text or slides
+  -hidden delete|keep        choose how to handle hidden text, slides or XLSX data
+  -links delete|keep         choose how to handle XLSX hyperlinks
   -revisions accept|keep     choose how to handle tracked Word changes
 
 Keeping optional content marks the result partial.

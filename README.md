@@ -109,9 +109,9 @@ Publishing a separate copy requires hard links on the destination volume.
 If the volume lacks support, choose an output path on another volume with `-o`.
 
 For supported Office files, the CLI asks about comments, tracked changes,
-hidden text, hidden slides and speaker notes when it finds them. For noninteractive runs, pass the applicable
+hidden text, hidden slides, speaker notes, hidden spreadsheet data and XLSX hyperlinks. For noninteractive runs, pass the applicable
 flags to both `strip` and `verify`: `-comments delete|keep`,
-`-notes delete|keep`, `-revisions accept|keep` and `-hidden delete|keep`. Keeping optional content
+`-notes delete|keep`, `-revisions accept|keep`, `-links delete|keep` and `-hidden delete|keep`. Keeping optional content
 produces a `.partial` file and verification reports what was kept.
 
 `verify` is strict: it passes only files that are exactly what `strip`
@@ -159,7 +159,7 @@ both input and output to 32 MiB and each value to 1,024 UTF-8 bytes.
 | JPEG | ✅ baseline, extended and progressive |
 | ZIP | ✅ archives of files traceless cleans, nested archives too |
 | DOCX | Inspect reports document properties and flags partial results when cleanup is unavailable. Cleanup supports selected Word templates and Writer exports, mixed and inherited styles, nested tables and lists, sections, internal links, basic equations, selected PNG/JPEG layouts and threaded comments. See [DOCX scope](docs/office.md). |
-| XLSX | `inspect` reports workbook properties and flags partial results. `strip` and `verify` support simple workbooks with multiple visible sheets, text, numbers, booleans, basic formulas and selected styles. See [XLSX scope](#xlsx-workbooks). |
+| XLSX | `inspect` reports workbook properties and flags partial results. `strip` and `verify` support selected formulas, styles, tables, filters, charts, images and simple pivots. See [XLSX scope](#xlsx-workbooks). |
 | PPTX | Local `inspect` reports core and custom properties, extended properties, classic comment and notes parts, external hyperlinks and findings in supported PNG/JPEG media. `strip` and `verify` rebuild supported Office-template decks with titles, text, lists, tables, pictures and hyperlinks. Speaker notes, classic comments and hidden slides have per-file choices. See [PPTX scope](docs/office.md#pptx-slide-decks). |
 | PDF | Inspect and edit document properties, rebuild simple text pages or explicitly render pages as images. See [PDF scope](#pdf). |
 | HEIC / HEIF | Selected HEVC stills. See [Media](#media). |
@@ -170,17 +170,33 @@ both input and output to 32 MiB and each value to 1,024 UTF-8 bytes.
 
 ```sh
 traceless inspect budget.xlsx
-traceless strip -o clean.xlsx budget.xlsx
+traceless strip -comments delete -links delete -hidden delete -o clean.xlsx budget.xlsx
 traceless verify clean.xlsx
 ```
 
-Cleanup rebuilds the workbook without document properties, unused shared strings,
-unused styles, view settings or print settings. Formula results are recalculated
-by the spreadsheet application on opening. Check the layout before sharing.
-Sheet names, cell contents and formulas remain in the file and may identify you.
+Omit the choice flags to answer prompts for each workbook. Use `keep` to
+retain a category and pass the same flags to `verify` for a partial result.
 
-Cleanup refuses unsupported features such as hidden sheets, rows or columns,
-comments, hyperlinks, merged cells, custom number formats and external formulas.
+- `-hidden delete` removes hidden and very hidden sheets and clears hidden
+  rows and columns without shifting addresses. This includes filtered rows.
+  Formula results can change. Cleanup refuses references to removed sheets
+  and ambiguous combinations such as hidden data inside a table.
+- `-comments keep` rebuilds classic notes with plain text and an anonymous
+  author. `-links keep` supports local cell references and HTTP(S) links.
+  Removing a link leaves its displayed cell text, which can itself be a URL.
+- Cleanup preserves merged ranges, selected borders, alignment, date and
+  currency formats, range names, ordinary and shared formulas, simple tables,
+  value filters, comparison and expression rules, color scales and data bars.
+- PNG and JPEG pictures are rebuilt. Bar, line and pie charts use local
+  worksheet references. Chart styling and layout can change.
+- Simple pivots support one row field and one aggregate over a local range.
+  Stored records and old field values are discarded. The file requests a
+  refresh on opening. Check the results in a spreadsheet application.
+
+Review a copy before sharing. Formula and chart caches, view settings and print
+settings are removed. Cell text, formulas, names, filter criteria and displayed
+pivot results may contain personal data. Unsupported features include threaded
+comments, complex pivot layouts, external workbooks, macros and protection.
 
 ### Media
 

@@ -38,6 +38,7 @@ type Handler struct {
 	Hidden    Decision
 	Revisions Decision
 	Comments  Decision
+	Links     Decision
 }
 
 // Decision describes how to handle one optional category of Word content.
@@ -356,7 +357,8 @@ func (h Handler) StripOffice(b *format.Budget, r io.Reader, w io.Writer) (format
 	}
 	defer p.Release()
 	if p.spreadsheet {
-		return Spreadsheet{}, stripBook(b, p, w)
+		book := Spreadsheet{Hidden: h.Hidden, Comments: h.Comments, Links: h.Links}
+		return book, book.stripBook(b, p, w)
 	}
 	if p.presentation {
 		ppt := Presentation{Notes: h.Notes, Comments: h.Comments, Hidden: h.Hidden}

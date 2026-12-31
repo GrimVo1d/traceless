@@ -65,3 +65,25 @@ func TestPresentationChoicesCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkbookChoicesCLI(t *testing.T) {
+	src, err := os.ReadFile("../../internal/format/office/testdata/advanced.xlsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.xlsx")
+	if err = os.WriteFile(path, src, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ choice, suffix string }{{"delete", "clean"}, {"keep", "partial"}} {
+		flags := []string{"-links", tc.choice, "-comments", tc.choice, "-hidden", tc.choice}
+		if run(append(append([]string{"strip"}, flags...), path)) != exitOK {
+			t.Fatal(tc)
+		}
+		dst := filepath.Join(dir, "test."+tc.suffix+".xlsx")
+		if run(append(append([]string{"verify"}, flags...), dst)) != exitOK {
+			t.Fatal(tc)
+		}
+	}
+}

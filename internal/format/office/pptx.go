@@ -166,21 +166,8 @@ func inspectPresentation(b *format.Budget, p *capturedPackage, archive []format.
 				report.Add(format.Field{Name: "Stock Office preview image", Value: name}, false, 0)
 				continue
 			}
-			var h format.Handler = png.Handler{}
-			if typ == "image/jpeg" {
-				h = jpeg.Handler{}
-			}
-			leave, err := b.Enter()
-			if err != nil {
+			if err := inspectEmbeddedImage(b, data, typ, &report); err != nil {
 				return nil, err
-			}
-			fields, err := h.Inspect(b, data)
-			leave()
-			if err != nil {
-				return nil, err
-			}
-			for _, f := range fields {
-				report.Add(format.Field{Name: "Embedded " + h.Name() + ": " + f.Name, Value: f.Value}, false, 0)
 			}
 			continue
 		default:
@@ -369,4 +356,24 @@ func inspectionDeck(b *format.Budget, p *capturedPackage) (map[string]*format.Bu
 		return nil, nil, err
 	}
 	return ref.parts, ref.Release, nil
+}
+
+func inspectEmbeddedImage(b *format.Budget, data io.Reader, typ string, report *format.Report) error {
+	var h format.Handler = png.Handler{}
+	if typ == "image/jpeg" {
+		h = jpeg.Handler{}
+	}
+	leave, err := b.Enter()
+	if err != nil {
+		return err
+	}
+	fields, err := h.Inspect(b, data)
+	leave()
+	if err != nil {
+		return err
+	}
+	for _, f := range fields {
+		report.Add(format.Field{Name: "Embedded " + h.Name() + ": " + f.Name, Value: f.Value}, false, 0)
+	}
+	return nil
 }

@@ -10,6 +10,11 @@ import (
 )
 
 type sheetStyles struct {
+	hyperlink                            string
+	custom                               map[int]string
+	dxfs                                 []*deckNode
+	outputBorders, outputDXF, outputNums []string
+
 	fonts, fills, borders, formats          []*deckNode
 	used                                    map[string]int
 	ids                                     map[string]int
@@ -47,12 +52,16 @@ func (x *book) loadTable(name, kind string) error {
 	}
 	for _, n := range root.children {
 		switch n.tag {
+		case "dxfs":
+			s.dxfs = n.children
 		case "numFmts":
+			s.custom = map[int]string{}
 			for _, item := range n.children {
 				id, err := xlIndex(item.attrs["numFmtId"], 65536)
-				if err != nil || id < 164 {
+				if err != nil || id < 164 || s.custom[id] != "" {
 					return unsupported("overridden number format")
 				}
+				s.custom[id] = item.attrs["formatCode"]
 			}
 		case "fonts":
 			s.fonts = n.children
@@ -60,6 +69,12 @@ func (x *book) loadTable(name, kind string) error {
 			s.fills = n.children
 		case "borders":
 			s.borders = n.children
+		case "cellStyles":
+			for _, item := range n.children {
+				if item.tag == "cellStyle" && item.attrs["builtinId"] == "8" {
+					s.hyperlink = item.attrs["xfId"]
+				}
+			}
 		case "cellXfs":
 			s.formats = n.children
 		}
@@ -120,6 +135,10 @@ func xlFontXML(n *deckNode) (string, error) {
 			if c.attrs["theme"] == "1" && len(c.attrs) == 1 {
 				continue
 			}
+			if c.attrs["theme"] == "10" && len(c.attrs) == 1 {
+				extra += `<color rgb="FF0563C1"/>`
+				continue
+			}
 			if !xlRGB.MatchString(c.attrs["rgb"]) || len(c.attrs) != 1 {
 				return "", unsupported("font color")
 			}
@@ -165,6 +184,8 @@ func (s *sheetStyles) init() {
 	s.outputFormats = []string{xlDefault}
 	s.used = map[string]int{xlFont: 0, xlFill: 0, xlDefault: 0}
 	s.ids = map[string]int{}
+	s.outputBorders = []string{"<border/>"}
+	s.used["<border/>"] = 0
 }
 
 func (s *sheetStyles) intern(table *[]string, body string) int {
@@ -198,23 +219,30 @@ func (s *sheetStyles) style(key string) (int, error) {
 		return 0, err
 	}
 	xf := s.formats[i]
-	if xf.tag != "xf" || len(xf.children) != 0 || !xlFalse(xf.attrs["xfId"]) {
+	if xf.tag != "xf" || len(xf.children) > 0 && !xf.tags("alignment") || !xlFalse(xf.attrs["xfId"]) && xf.attrs["xfId"] != s.hyperlink {
 		return 0, unsupported("extended cell style")
 	}
-	num, e := xlIndex(xlZero(xf.attrs["numFmtId"]), 50)
+	num, e := xlIndex(xlZero(xf.attrs["numFmtId"]), 65536)
 	font, f := xlIndex(xlZero(xf.attrs["fontId"]), len(s.fonts))
 	fill, g := xlIndex(xlZero(xf.attrs["fillId"]), len(s.fills))
 	border, h := xlIndex(xlZero(xf.attrs["borderId"]), len(s.borders))
 	if e != nil || f != nil || g != nil || h != nil {
 		return 0, unsupported("custom or invalid cell format")
 	}
-	if len(s.borders[border].children) > 16 {
-		return 0, unsupported("complex border")
-	}
-	for _, side := range s.borders[border].children {
-		if side.attrs["style"] != "" {
-			return 0, unsupported("cell borders")
+	if num >= 50 {
+		code := s.custom[num]
+		if len(code) > 64 || !xlCode.MatchString(code) {
+			return 0, unsupported("custom number format")
 		}
+		num = 164 + s.intern(&s.outputNums, xlEscape(code))
+	}
+	borderXML, err := xlBorder(s.borders[border])
+	if err != nil {
+		return 0, err
+	}
+	alignment, err := xlAlign(xf)
+	if err != nil {
+		return 0, err
 	}
 	fontXML, err := xlFontXML(s.fonts[font])
 	if err != nil {
@@ -224,7 +252,7 @@ func (s *sheetStyles) style(key string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	formatXML := fmt.Sprintf(`<xf numFmtId="%d" fontId="%d" fillId="%d" borderId="0" xfId="0"/>`, num, s.intern(&s.outputFonts, fontXML), s.intern(&s.outputFills, fillXML))
+	formatXML := fmt.Sprintf(`<xf numFmtId="%d" fontId="%d" fillId="%d" borderId="%d" xfId="0"%s`, num, s.intern(&s.outputFonts, fontXML), s.intern(&s.outputFills, fillXML), s.intern(&s.outputBorders, borderXML), alignment)
 	id := s.intern(&s.outputFormats, formatXML)
 	s.ids[key] = id
 	return id, nil
@@ -235,7 +263,259 @@ func (s *sheetStyles) output() string {
 	table := func(name string, items []string) string {
 		return "<" + name + ` count="` + strconv.Itoa(len(items)) + `">` + strings.Join(items, "") + "</" + name + ">"
 	}
-	return `<styleSheet xmlns="` + xlNS + `">` + table("fonts", s.outputFonts) + table("fills", s.outputFills) +
-		`<borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` + table("cellXfs", s.outputFormats) +
-		`<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`
+	var nums strings.Builder
+	for i, code := range s.outputNums {
+		fmt.Fprintf(&nums, `<numFmt numFmtId="%d" formatCode="%s"/>`, 164+i, code)
+	}
+	return `<styleSheet xmlns="` + xlNS + `">` + xlList("numFmts", len(s.outputNums), nums.String()) + table("fonts", s.outputFonts) + table("fills", s.outputFills) +
+		table("borders", s.outputBorders) + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` + table("cellXfs", s.outputFormats) +
+		`<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>` + table("dxfs", s.outputDXF) + "</styleSheet>"
+}
+
+// Restrict literal text to currency symbols. Sections and arbitrary quoted
+// strings can hide the value or carry unrelated text.
+var xlCode = regexp.MustCompile(`^(?:(?:"[$€£¥₽]"|[$€£¥₽])? ?(?:#,##)?0(?:\.0{1,6})?%?|(?i:yyyy-mm-dd|yyyy/mm/dd|mm/dd/yyyy|dd/mm/yyyy|dd\.mm\.yyyy|m/d/yy|dd-mmm-yy|yyyy-mm-dd h[h]?:mm(?::ss)?|hh?:mm(?::ss)?))$`)
+
+func xlBorder(n *deckNode) (string, error) {
+	if n.tag != "border" || len(n.children) > 8 {
+		return "", unsupported("complex border")
+	}
+	var b strings.Builder
+	seen := map[string]bool{}
+	for _, c := range n.children {
+		if seen[c.tag] {
+			return "", malformed("duplicate border")
+		}
+		seen[c.tag] = true
+		style := c.attrs["style"]
+		if style == "" {
+			continue
+		}
+		switch c.tag {
+		case "left", "right", "top", "bottom":
+		default:
+			return "", unsupported("border direction")
+		}
+		switch style {
+		case "thin", "thick", "medium", "double", "dotted", "dashed", "hair", "dashDot", "dashDotDot", "mediumDashed", "mediumDashDot", "mediumDashDotDot", "slantDashDot":
+		default:
+			return "", unsupported("border style")
+		}
+		b.WriteString("<" + c.tag + ` style="` + style + `">`)
+		if len(c.children) > 0 {
+			if !c.tags("color") {
+				return "", unsupported("border color")
+			}
+			color := c.children[0]
+			switch {
+			case xlRGB.MatchString(color.attrs["rgb"]):
+				b.WriteString(`<color rgb="` + strings.ToUpper(color.attrs["rgb"]) + `"/>`)
+			case color.attrs["indexed"] == "64" || xlOn(color.attrs["auto"]) || color.attrs["theme"] == "1":
+			default:
+				return "", unsupported("border color")
+			}
+		}
+		b.WriteString("</" + c.tag + ">")
+	}
+	if b.Len() == 0 {
+		return "<border/>", nil
+	}
+	return "<border>" + b.String() + "</border>", nil
+}
+func xlAlign(n *deckNode) (string, error) {
+	if len(n.children) == 0 {
+		return "/>", nil
+	}
+	a := n.children[0].attrs
+	var b strings.Builder
+	for _, k := range []string{"horizontal", "vertical", "wrapText", "shrinkToFit", "textRotation", "indent"} {
+		v, ok := a[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "horizontal":
+			switch v {
+			case "general", "left", "right", "center", "justify", "fill", "distributed", "centerContinuous":
+			default:
+				return "", unsupported("horizontal alignment")
+			}
+		case "vertical":
+			switch v {
+			case "top", "bottom", "center", "justify", "distributed":
+			default:
+				return "", unsupported("vertical alignment")
+			}
+		case "textRotation", "indent":
+			if _, e := xlIndex(v, 181); e != nil {
+				return "", e
+			}
+		default:
+			if xlFalse(v) {
+				continue
+			}
+			if !xlOn(v) {
+				return "", unsupported("alignment flag")
+			}
+			v = "1"
+		}
+		b.WriteString(" " + k + `="` + v + `"`)
+	}
+	return ` applyAlignment="1"><alignment` + b.String() + "/></xf>", nil
+}
+
+func (s *sheetStyles) differential(raw string) (int, error) {
+	s.init()
+	i, e := xlIndex(raw, len(s.dxfs))
+	if e != nil {
+		return 0, e
+	}
+	n := s.dxfs[i]
+	if len(n.children) > 3 {
+		return 0, unsupported("conditional style")
+	}
+	var b strings.Builder
+	for _, child := range n.children {
+		var body string
+		switch child.tag {
+		case "font":
+			body, e = xlFontXML(child)
+		case "fill":
+			if child.tags("patternFill") && child.children[0].tags("bgColor") {
+				color := child.children[0].children[0].attrs["rgb"]
+				if !xlRGB.MatchString(color) {
+					return 0, unsupported("conditional color")
+				}
+				body = `<fill><patternFill><bgColor rgb="` + strings.ToUpper(color) + `"/></patternFill></fill>`
+			} else {
+				body, e = xlFillXML(child)
+			}
+		case "border":
+			body, e = xlBorder(child)
+		default:
+			return 0, unsupported("conditional style feature")
+		}
+		if e != nil {
+			return 0, e
+		}
+		b.WriteString(body)
+	}
+	return s.intern(&s.outputDXF, "<dxf>"+b.String()+"</dxf>"), nil
+}
+
+func (x *book) conditional(n *deckNode) (string, error) {
+	// Bound the temporary slice for disjoint conditional ranges.
+	const maxConditionalRefs = 8192
+	if len(n.attrs["sqref"]) > maxConditionalRefs {
+		return "", format.ErrLimit
+	}
+	refs := strings.Fields(n.attrs["sqref"])
+	if len(refs) == 0 {
+		return "", malformed("conditional range")
+	}
+	for _, ref := range refs {
+		area, err := xlRange(ref)
+		if err != nil {
+			return "", err
+		}
+		if x.hidden(area) {
+			return "", unsupported("conditional formatting across removed data")
+		}
+		if err = x.p.budget.Work(int64(len(x.sheet.rows) + len(x.sheet.cols))); err != nil {
+			return "", err
+		}
+	}
+	var b strings.Builder
+	b.WriteString(`<conditionalFormatting sqref="` + strings.Join(refs, " ") + `">`)
+	for _, rule := range n.children {
+		p, e := xlIndex(rule.attrs["priority"], maxBookNodes)
+		if rule.tag != "cfRule" || e != nil || p == 0 {
+			return "", malformed("conditional priority")
+		}
+		kind := rule.attrs["type"]
+		op := ""
+		count := 1
+		switch kind {
+		case "colorScale", "dataBar":
+			body, err := xlColorRule(rule)
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(&b, `<cfRule type="%s" priority="%d">%s</cfRule>`, kind, p, body)
+			continue
+		case "expression":
+		case "cellIs":
+			v := rule.attrs["operator"]
+			switch v {
+			case "between", "notBetween":
+				count = 2
+			case "equal", "notEqual", "lessThan", "greaterThan", "lessThanOrEqual", "greaterThanOrEqual":
+			default:
+				return "", unsupported("conditional comparison")
+			}
+			op = ` operator="` + v + `"`
+		default:
+			return "", unsupported("conditional rule")
+		}
+		if len(rule.children) != count {
+			return "", malformed("conditional formulas")
+		}
+		if xlOn(rule.attrs["stopIfTrue"]) {
+			op += ` stopIfTrue="1"`
+		}
+		id, err := x.styles.differential(rule.attrs["dxfId"])
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, `<cfRule type="%s" priority="%d" dxfId="%d"%s>`, kind, p, id, op)
+		for _, f := range rule.children {
+			if f.tag != "formula" || !x.formula(f.text) {
+				return "", unsupported("conditional formula")
+			}
+			b.WriteString("<formula>" + xlEscape(f.text) + "</formula>")
+		}
+		b.WriteString("</cfRule>")
+	}
+	return b.String() + "</conditionalFormatting>", nil
+}
+
+func xlColorRule(rule *deckNode) (string, error) {
+	kind := rule.attrs["type"]
+	if !rule.tags(kind) {
+		return "", malformed("conditional color rule")
+	}
+	n := rule.children[0]
+	if kind == "dataBar" {
+		if !n.tags("cfvo", "cfvo", "color") || n.attrs["showValue"] != "" && !xlOn(n.attrs["showValue"]) {
+			return "", unsupported("data bar layout")
+		}
+	} else if !n.tags("cfvo", "cfvo", "color", "color") && !n.tags("cfvo", "cfvo", "cfvo", "color", "color", "color") {
+		return "", unsupported("color scale layout")
+	}
+	var b strings.Builder
+	for _, c := range n.children {
+		if c.tag == "color" {
+			color := c.attrs["rgb"]
+			if !xlRGB.MatchString(color) {
+				return "", unsupported("conditional color")
+			}
+			b.WriteString(`<color rgb="` + strings.ToUpper(color) + `"/>`)
+			continue
+		}
+		typ := c.attrs["type"]
+		switch typ {
+		case "min", "max":
+			b.WriteString(`<cfvo type="` + typ + `"/>`)
+		case "num", "percentile", "percent":
+			raw := c.attrs["val"]
+			v, err := strconv.ParseFloat(raw, 64)
+			if err != nil || !xlNumber.MatchString(raw) || typ != "num" && (v < 0 || v > 100) {
+				return "", malformed("conditional threshold")
+			}
+			b.WriteString(`<cfvo type="` + typ + `" val="` + strconv.FormatFloat(v, 'g', -1, 64) + `"/>`)
+		default:
+			return "", unsupported("conditional threshold type")
+		}
+	}
+	return "<" + kind + ">" + b.String() + "</" + kind + ">", nil
 }
